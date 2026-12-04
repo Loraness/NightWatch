@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "NightWatch"
     DEBUG: bool = False
+    ENABLE_CHAOS: bool = True
 
 
     POSTGRES_USER: str = 'postgres'
