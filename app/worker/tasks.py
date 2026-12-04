@@ -9,7 +9,14 @@ from app.config import settings
 from app.database import async_session_maker, engine
 from app.models import Document, DocumentChunk, Incident
 from app.services.chunker import chunk_markdown
-from app.services.embeddings import EmbeddingService, get_embedding_service
+from app.services.embeddings import (
+    EmbeddingService,
+    RerankerService,
+    get_embedding_service,
+    get_reranker_service,
+)
+from app.services.investigator import investigate_incident
+from app.services.llm_client import GeminiClient
 
 logger = logging.getLogger("nightwatch.worker")
 logger.setLevel(logging.INFO)
@@ -25,9 +32,10 @@ if not logger.handlers:
 async def startup(ctx: dict) -> None:
     async with engine.connect() as conn:
         await conn.execute(text("SELECT 1"))
-    logger.info("Loading local embedding model...")
+    logger.info("Loading local embedding and reranker models...")
     ctx["embedder"] = await asyncio.to_thread(get_embedding_service)
-    logger.info("ARQ worker started with local embedding model")
+    ctx["reranker"] = await asyncio.to_thread(get_reranker_service)
+    logger.info("ARQ worker started with local ML models")
 
 
 async def shutdown(ctx: dict) -> None:
@@ -94,7 +102,35 @@ async def investigate_incident_task(ctx: dict, incident_id: str) -> str:
             incident.service_name,
             incident.exception_type,
         )
-        return "investigating"
+
+        try:
+            embedder: EmbeddingService = ctx.get("embedder") or await asyncio.to_thread(
+                get_embedding_service
+            )
+            reranker: RerankerService = ctx.get("reranker") or await asyncio.to_thread(
+                get_reranker_service
+            )
+            llm_client: GeminiClient = ctx.get("llm_client") or GeminiClient()
+
+            report = await investigate_incident(
+                session=session,
+                incident=incident,
+                llm_client=llm_client,
+                embedder=embedder,
+                reranker=reranker,
+            )
+            incident.ai_report = report.model_dump(mode="json")
+            incident.status = "RESOLVED"
+            await session.commit()
+            return "resolved"
+        except Exception:
+            await session.rollback()
+            await session.execute(
+                update(Incident).where(Incident.id == incident_uuid).values(status="FAILED")
+            )
+            await session.commit()
+            logger.exception("Failed to investigate incident %s", incident_id)
+            raise
 
 
 class WorkerSettings:
