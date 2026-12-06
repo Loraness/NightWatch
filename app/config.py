@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_RPM_LIMIT: int = 15
 
+    TELEGRAM_BOT_TOKEN: str | None = None
+    TELEGRAM_CHAT_ID: str | None = None
+
     @computed_field
     @property
     def async_database_url(self) -> str:
