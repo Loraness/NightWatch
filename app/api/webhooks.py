@@ -31,15 +31,10 @@ def compute_fingerprint(payload: IncidentWebhookPayload) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-@router.post(
-    "/incident",
-    response_model=IncidentWebhookResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-)
-async def receive_incident_webhook(
+async def ingest_incident_alert(
     payload: IncidentWebhookPayload,
-    session: AsyncSession = Depends(get_db),
-    redis: ArqRedis = Depends(get_arq_pool),
+    session: AsyncSession,
+    redis: ArqRedis,
 ) -> IncidentWebhookResponse:
     fingerprint = compute_fingerprint(payload)
     dedup_key = f"dedup:incident:{fingerprint}"
@@ -61,3 +56,16 @@ async def receive_incident_webhook(
         incident_id=incident.id,
         task_id=job.job_id if job else None,
     )
+
+
+@router.post(
+    "/incident",
+    response_model=IncidentWebhookResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def receive_incident_webhook(
+    payload: IncidentWebhookPayload,
+    session: AsyncSession = Depends(get_db),
+    redis: ArqRedis = Depends(get_arq_pool),
+) -> IncidentWebhookResponse:
+    return await ingest_incident_alert(payload=payload, session=session, redis=redis)

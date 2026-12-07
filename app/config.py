@@ -11,6 +11,7 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "NightWatch"
     DEBUG: bool = False
+    ENABLE_CHAOS: bool = True
 
 
     POSTGRES_USER: str = 'postgres'
@@ -24,6 +25,9 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str | None = None
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_RPM_LIMIT: int = 15
+
+    TELEGRAM_BOT_TOKEN: str | None = None
+    TELEGRAM_CHAT_ID: str | None = None
 
     @computed_field
     @property

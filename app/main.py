@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.chaos import router as chaos_router
 from app.api.documents import router as documents_router
 from app.api.webhooks import router as webhooks_router
 from app.config import settings
@@ -59,6 +60,8 @@ app = FastAPI(
 )
 app.include_router(documents_router)
 app.include_router(webhooks_router)
+if settings.ENABLE_CHAOS:
+    app.include_router(chaos_router)
 
 
 @app.middleware("http")
