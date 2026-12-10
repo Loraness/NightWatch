@@ -25,3 +25,9 @@ dist/
 # ML models cache
 models_cache/
 .cache/
+
+# Tests & linters
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
