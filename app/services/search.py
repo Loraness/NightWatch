@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import DocumentChunk
 from app.services.embeddings import RerankerService
 
-_TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]+")
+_TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]+")  # noqa: RUF001
 
 
 @dataclass(frozen=True)

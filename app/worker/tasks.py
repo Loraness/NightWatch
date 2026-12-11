@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import uuid
+from typing import Any, ClassVar
 
 from arq.connections import RedisSettings
 from sqlalchemy import text, update
@@ -134,7 +135,7 @@ async def investigate_incident_task(ctx: dict, incident_id: str) -> str:
 
 
 class WorkerSettings:
-    functions = [ingest_document_task, investigate_incident_task]
+    functions: ClassVar[list[Any]] = [ingest_document_task, investigate_incident_task]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
