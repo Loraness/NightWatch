@@ -64,7 +64,7 @@ async def _execute_tool_call(name: str, args: dict[str, Any]) -> str:
         return f"Unknown tool '{name}'. Available tools: {', '.join(sorted(_TOOL_REGISTRY))}."
     try:
         return await tool_fn(**args)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Tool '%s' raised %s", name, exc)
         return f"Tool '{name}' failed with error: {exc}"
 
@@ -163,7 +163,7 @@ async def investigate_incident(
                     response={"result": result_text},
                 )
             )
-        contents.append(types.Content(role="tool", parts=tool_parts))
+        contents.append(types.Content(role="user", parts=tool_parts))
 
     contents.append(
         types.Content(
