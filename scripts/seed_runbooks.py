@@ -9,7 +9,11 @@ from app.models import Document, DocumentChunk
 from app.services.chunker import chunk_markdown
 from app.services.embeddings import get_embedding_service
 
-RUNBOOKS_DIR = Path(__file__).resolve().parent.parent / "data" / "runbooks"
+DATA_DIR = Path(__file__).resolve().parent.parent / "data"
+SEED_SOURCES: tuple[tuple[Path, str], ...] = (
+    (DATA_DIR / "runbooks", "runbook"),
+    (DATA_DIR / "postmortems", "postmortem"),
+)
 
 
 def _extract_title(markdown_text: str, fallback: str) -> str:
@@ -21,13 +25,15 @@ def _extract_title(markdown_text: str, fallback: str) -> str:
 
 
 async def seed_runbooks(*, force: bool = False) -> tuple[int, int]:
-    """Seed Markdown runbooks from data/runbooks into PostgreSQL with embeddings."""
-    if not RUNBOOKS_DIR.exists():
-        raise FileNotFoundError(f"Runbooks directory not found: {RUNBOOKS_DIR}")
+    """Seed Markdown runbooks and postmortems into PostgreSQL with embeddings."""
+    source_files: list[tuple[Path, str]] = []
+    for folder, source_type in SEED_SOURCES:
+        if folder.exists():
+            for path in sorted(folder.glob("*.md")):
+                source_files.append((path, source_type))
 
-    files = sorted(RUNBOOKS_DIR.glob("*.md"))
-    if not files:
-        print("No Markdown runbook files found.")
+    if not source_files:
+        print("No Markdown knowledge base files found.")
         return 0, 0
 
     embedder = await asyncio.to_thread(get_embedding_service)
@@ -35,7 +41,7 @@ async def seed_runbooks(*, force: bool = False) -> tuple[int, int]:
     skipped = 0
 
     async with async_session_maker() as session:
-        for path in files:
+        for path, source_type in source_files:
             raw_content = path.read_text(encoding="utf-8")
             title = _extract_title(raw_content, path.stem.replace("-", " ").title())
 
@@ -45,7 +51,7 @@ async def seed_runbooks(*, force: bool = False) -> tuple[int, int]:
 
             if existing is not None and existing.status == "READY" and not force:
                 skipped += 1
-                print(f"[skip] {title}")
+                print(f"[skip] {source_type}: {title}")
                 continue
 
             if existing is not None:
@@ -57,7 +63,7 @@ async def seed_runbooks(*, force: bool = False) -> tuple[int, int]:
 
             doc = Document(
                 title=title,
-                source_type="runbook",
+                source_type=source_type,
                 raw_content=raw_content,
                 status="READY",
             )
@@ -76,7 +82,7 @@ async def seed_runbooks(*, force: bool = False) -> tuple[int, int]:
             ]
             session.add_all(chunk_rows)
             inserted += 1
-            print(f"[seed] {title} ({len(chunk_rows)} chunks)")
+            print(f"[seed] {source_type}: {title} ({len(chunk_rows)} chunks)")
 
         await session.commit()
 
@@ -92,11 +98,11 @@ async def _main(force: bool) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Seed NightWatch knowledge base runbooks.")
+    parser = argparse.ArgumentParser(description="Seed NightWatch knowledge base documents.")
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Re-index existing runbooks even if already READY.",
+        help="Re-index existing documents even if already READY.",
     )
     args = parser.parse_args()
     asyncio.run(_main(force=args.force))

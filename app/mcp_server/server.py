@@ -55,7 +55,7 @@ async def get_logs_by_request_id(request_id: str) -> str:
         return f"No logs found for request_id='{clean_id}'."
 
     lines = [
-        f"[{log.created_at:%Y-%m-%d %H:%M:%S}] {log.level} {log.service_name}: {log.message}"
+        f"[{log.created_at:%Y-%m-%d %H:%M:%S} UTC] {log.level} {log.service_name}: {log.message}"
         for log in logs
     ]
     return "\n".join(lines)

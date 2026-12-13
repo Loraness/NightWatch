@@ -22,13 +22,13 @@ router = Router(name="nightwatch-bot")
 @router.message(CommandStart())
 async def handle_start(message: Message) -> None:
     await message.answer(
-        "<b>NightWatch On-Call Assistant</b>\n\n"
-        "Resolved incident reports arrive here automatically as soon as the worker finishes triage.\n\n"
-        "<b>Commands:</b>\n"
-        "/incidents - View active open incidents\n"
-        "/history - View recently closed incidents\n"
-        "/chaos - Trigger a simulated service failure\n\n"
-        "Web Console: <code>http://localhost:8000</code>",
+        "<b>NightWatch — ассистент дежурного инженера</b>\n\n"
+        "Карточки инцидентов с диагнозом приходят сюда автоматически сразу после расследования воркером.\n\n"
+        "<b>Команды:</b>\n"
+        "/incidents — активные открытые инциденты\n"
+        "/history — история закрытых инцидентов\n"
+        "/chaos — запустить тестовый сбой\n\n"
+        "Веб-консоль: <code>http://localhost:8000</code>",
         parse_mode="HTML",
     )
 
@@ -45,7 +45,7 @@ async def handle_recent_incidents(message: Message) -> None:
         incidents = (await session.execute(stmt)).scalars().all()
 
     if not incidents:
-        await message.answer("All clear - no open incidents.")
+        await message.answer("Всё чисто — открытых инцидентов нет.")
         return
 
     for inc in incidents:
@@ -72,7 +72,7 @@ async def handle_incident_history(message: Message) -> None:
         incidents = (await session.execute(stmt)).scalars().all()
 
     if not incidents:
-        await message.answer("No closed incidents in history yet.")
+        await message.answer("В истории пока нет закрытых инцидентов.")
         return
 
     for inc in incidents:
@@ -94,7 +94,7 @@ async def handle_chaos_menu(message: Message) -> None:
         builder.button(text=scenario.title, callback_data=f"chaos:{key}")
     builder.adjust(2)
     await message.answer(
-        "<b>Chaos Simulator</b>\nSelect a failure scenario to inject into the triage pipeline:",
+        "<b>Симулятор сбоев</b>\nВыберите сценарий сбоя для проверки пайплайна:",
         parse_mode="HTML",
         reply_markup=builder.as_markup(),
     )
@@ -108,20 +108,20 @@ async def handle_show_logs(callback: CallbackQuery) -> None:
     try:
         incident_uuid = uuid.UUID(raw_id)
     except ValueError:
-        await callback.answer("Invalid incident ID", show_alert=True)
+        await callback.answer("Некорректный ID инцидента", show_alert=True)
         return
 
     async with async_session_maker() as session:
         incident = await session.get(Incident, incident_uuid)
 
     if incident is None or not incident.request_id:
-        await callback.answer("No request_id found for this incident", show_alert=True)
+        await callback.answer("У этого инцидента нет request_id", show_alert=True)
         return
 
     logs_text = await get_logs_by_request_id(incident.request_id)
     safe_logs = html.escape(logs_text[:3500])
     await callback.message.answer(
-        f"<b>Logs for</b> <code>{html.escape(incident.request_id)}</code>:\n<pre>{safe_logs}</pre>",
+        f"<b>Логи для</b> <code>{html.escape(incident.request_id)}</code>:\n<pre>{safe_logs}</pre>",
         parse_mode="HTML",
     )
     await callback.answer()
@@ -133,7 +133,7 @@ async def handle_trigger_chaos(callback: CallbackQuery) -> None:
         return
     scenario_key = callback.data.split(":", maxsplit=1)[1]
     if scenario_key not in CHAOS_SCENARIOS:
-        await callback.answer("Unknown chaos scenario", show_alert=True)
+        await callback.answer("Неизвестный сценарий сбоя", show_alert=True)
         return
 
     req_id = f"tg-{uuid.uuid4().hex[:12]}"
@@ -146,18 +146,18 @@ async def handle_trigger_chaos(callback: CallbackQuery) -> None:
         await redis_pool.aclose()
 
     note = (
-        "Investigation queued - report will arrive here shortly."
+        "Задача поставлена в очередь ARQ — отчёт придёт сюда автоматически."
         if result.status == "queued"
-        else "Deduplicated within the 5-minute Redis window."
+        else "Дубликат отсечён в 5-минутном окне Redis."
     )
     await callback.message.answer(
-        f"<b>Chaos triggered:</b> <code>{html.escape(scenario_key)}</code>\n"
-        f"<b>Status:</b> <code>{html.escape(result.status)}</code>\n"
+        f"<b>Сценарий:</b> <code>{html.escape(scenario_key)}</code>\n"
+        f"<b>Статус:</b> <code>{html.escape(result.status)}</code>\n"
         f"<b>Request ID:</b> <code>{html.escape(req_id)}</code>\n"
         f"{note}",
         parse_mode="HTML",
     )
-    await callback.answer("Chaos scenario sent!")
+    await callback.answer("Сценарий отправлен!")
 
 
 @router.callback_query(F.data.startswith("close:"))
@@ -169,14 +169,14 @@ async def handle_close_incident(callback: CallbackQuery) -> None:
     try:
         incident_uuid = uuid.UUID(raw_id)
     except ValueError:
-        await callback.answer("Invalid incident ID", show_alert=True)
+        await callback.answer("Некорректный ID инцидента", show_alert=True)
         return
 
     async with async_session_maker() as session:
         incident = await session.get(Incident, incident_uuid)
 
         if not incident:
-            await callback.answer("Incident not found", show_alert=True)
+            await callback.answer("Инцидент не найден", show_alert=True)
             return
 
         incident.status = "CLOSED"
@@ -187,4 +187,4 @@ async def handle_close_incident(callback: CallbackQuery) -> None:
         parse_mode="HTML",
         reply_markup=build_incident_keyboard(incident.id, incident.request_id, is_closed=True),
     )
-    await callback.answer("Incident closed!")
+    await callback.answer("Инцидент закрыт!")

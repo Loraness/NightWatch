@@ -1,12 +1,15 @@
 import uuid
 from typing import Literal
 
+from arq.connections import ArqRedis
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.webhooks import get_arq_pool
 from app.database import get_db
-from app.models import Incident, ServiceLog
+from app.models import Document, Incident, ServiceLog
+from app.schemas.document import DocumentAcceptedResponse
 from app.schemas.incident import (
     IncidentDetailResponse,
     IncidentListCounts,
@@ -108,3 +111,95 @@ async def close_incident(
         await session.refresh(incident)
 
     return IncidentStatusResponse.model_validate(incident)
+
+
+@router.post(
+    "/{incident_id}/postmortem",
+    response_model=DocumentAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_incident_postmortem(
+    incident_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    arq_pool: ArqRedis = Depends(get_arq_pool),
+) -> DocumentAcceptedResponse:
+    incident = await session.get(Incident, incident_id)
+    if incident is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Incident not found")
+
+    if not isinstance(incident.ai_report, dict):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Incident has no completed AI report yet",
+        )
+
+    logs: list[ServiceLog] = []
+    if incident.request_id:
+        logs_stmt = (
+            select(ServiceLog)
+            .where(ServiceLog.request_id == incident.request_id)
+            .order_by(ServiceLog.created_at.asc(), ServiceLog.id.asc())
+            .limit(20)
+        )
+        logs = list((await session.execute(logs_stmt)).scalars().all())
+
+    report = incident.ai_report
+    summary = str(report.get("summary") or incident.error_message)
+    root_cause = str(report.get("root_cause") or "Pending root cause confirmation.")
+    confidence = str(report.get("confidence") or "UNKNOWN")
+    steps = report.get("remediation_steps") or []
+    evidence = report.get("evidence_logs") or []
+
+    log_lines = [
+        f"- `[{entry.created_at:%Y-%m-%d %H:%M:%S} UTC]` **{entry.level}** `{entry.service_name}`: {entry.message}"
+        for entry in logs
+    ]
+    if not log_lines and evidence:
+        log_lines = [f"- `{line}`" for line in evidence]
+    if not log_lines:
+        log_lines = ["- No correlated service logs were captured."]
+
+    step_lines = [f"{idx}. {step}" for idx, step in enumerate(steps, start=1)] or [
+        "1. Review service configuration and upstream dependencies."
+    ]
+
+    title = f"Postmortem: {incident.service_name} ({incident.exception_type}) [{str(incident.id)[:8]}]"
+    markdown = "\n".join(
+        [
+            f"# {title}",
+            "",
+            "## Incident Overview",
+            f"- **Incident ID:** `{incident.id}`",
+            f"- **Service:** `{incident.service_name}`",
+            f"- **Exception:** `{incident.exception_type}`",
+            f"- **Request ID:** `{incident.request_id or 'N/A'}`",
+            f"- **Confidence:** `{confidence}`",
+            f"- **Summary:** {summary}",
+            "",
+            "## Root Cause Analysis",
+            root_cause,
+            "",
+            "## Correlated Logs & Evidence",
+            *log_lines,
+            "",
+            "## Remediation & Action Items",
+            *step_lines,
+            "",
+        ]
+    )
+
+    doc = Document(
+        title=title,
+        source_type="postmortem",
+        raw_content=markdown,
+        status="PENDING",
+    )
+    session.add(doc)
+    await session.commit()
+
+    job = await arq_pool.enqueue_job("ingest_document_task", str(doc.id))
+    return DocumentAcceptedResponse(
+        document_id=doc.id,
+        task_id=job.job_id if job else None,
+        status=doc.status,
+    )

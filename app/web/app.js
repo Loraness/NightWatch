@@ -1,6 +1,28 @@
 (() => {
   "use strict";
 
+  const STATUS_LABELS = {
+    QUEUED: "В очереди",
+    INVESTIGATING: "Расследуется",
+    RESOLVED: "Разобрано",
+    CLOSED: "Закрыто",
+    FAILED: "Ошибка",
+    PENDING: "В очереди",
+    PROCESSING: "Индексация",
+    READY: "Готов",
+  };
+
+  const CONFIDENCE_LABELS = {
+    HIGH: "Высокая",
+    MEDIUM: "Средняя",
+    LOW: "Низкая",
+  };
+
+  const SOURCE_TYPE_LABELS = {
+    runbook: "Runbook",
+    postmortem: "Postmortem",
+  };
+
   const state = {
     activeView: "incidents",
     incidentFilter: "open",
@@ -9,6 +31,9 @@
     selectedIncidentId: null,
     selectedIncidentDetail: null,
     drawerTab: "diagnosis",
+    selectedDocumentDetail: null,
+    highlightChunkId: null,
+    docDrawerTab: "chunks",
     scenarios: [],
     incidents: [],
     counts: { open: 0, queued: 0, investigating: 0, resolved: 0, closed: 0, failed: 0, total: 0 },
@@ -26,17 +51,39 @@
       .replaceAll("'", "&#39;");
   }
 
+  function parseUtcDate(isoString) {
+    if (!isoString) return null;
+    const raw = String(isoString).trim();
+    const hasTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+    const parsed = new Date(hasTz ? raw : `${raw}Z`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
   function formatRelativeTime(isoString) {
-    const parsed = new Date(isoString);
-    if (Number.isNaN(parsed.getTime())) return "-";
+    const parsed = parseUtcDate(isoString);
+    if (!parsed) return "-";
     const diffSec = Math.max(0, Math.floor((Date.now() - parsed.getTime()) / 1000));
-    if (diffSec < 10) return "just now";
-    if (diffSec < 60) return `${diffSec}s ago`;
+    if (diffSec < 10) return "только что";
+    if (diffSec < 60) return `${diffSec} сек назад`;
     const diffMin = Math.floor(diffSec / 60);
-    if (diffMin < 60) return `${diffMin}m ago`;
+    if (diffMin < 60) return `${diffMin} мин назад`;
     const diffHr = Math.floor(diffMin / 60);
-    if (diffHr < 24) return `${diffHr}h ago`;
-    return parsed.toLocaleDateString();
+    if (diffHr < 24) return `${diffHr} ч назад`;
+    return parsed.toLocaleDateString("ru-RU");
+  }
+
+  function formatLocalTime(isoString) {
+    const parsed = parseUtcDate(isoString);
+    if (!parsed) return "--:--:--";
+    return parsed.toLocaleTimeString("ru-RU", { hour12: false });
+  }
+
+  function statusLabel(statusValue) {
+    return STATUS_LABELS[statusValue] || statusValue;
+  }
+
+  function confidenceLabel(confValue) {
+    return CONFIDENCE_LABELS[confValue] || confValue;
   }
 
   function showToast(message) {
@@ -45,7 +92,7 @@
     toast.className = "toast";
     toast.textContent = message;
     region.appendChild(toast);
-    setTimeout(() => toast.remove(), 3400);
+    setTimeout(() => toast.remove(), 3600);
   }
 
   async function apiJson(url, options = {}) {
@@ -63,6 +110,7 @@
       }
       throw new Error(detail);
     }
+    if (response.status === 204) return null;
     return response.json();
   }
 
@@ -83,23 +131,39 @@
     }
   }
 
+  function switchView(viewName) {
+    state.activeView = viewName;
+    document.querySelectorAll(".nav-tab").forEach((t) => {
+      t.classList.toggle("is-active", t.dataset.view === viewName);
+    });
+    document.querySelectorAll(".view").forEach((v) => {
+      v.classList.toggle("is-active", v.id === `view-${viewName}`);
+    });
+    if (viewName === "runbooks") {
+      refreshDocuments().catch(() => {});
+    }
+  }
+
   function renderSystemStatus() {
     if (!state.system) return;
+    const tgPill = document.getElementById("pill-telegram");
     const tgDot = document.getElementById("dot-telegram");
     const tgLabel = document.getElementById("label-telegram");
     if (state.system.telegram_configured) {
       tgDot.className = "dot dot-emerald";
       tgLabel.textContent = "Telegram Push";
+      tgPill.title = "Автоотправка карточек инцидентов в Telegram включена";
     } else {
       tgDot.className = "dot dot-slate";
-      tgLabel.textContent = "Telegram Off";
+      tgLabel.textContent = "Telegram выкл.";
+      tgPill.title = "Задайте TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID в .env и перезапустите сервер";
     }
   }
 
   function renderScenarios() {
     const container = document.getElementById("scenario-list");
     if (!state.scenarios.length) {
-      container.innerHTML = '<div class="empty-inline">Chaos simulator disabled in config.</div>';
+      container.innerHTML = '<div class="empty-inline">Симулятор отключён в настройках (ENABLE_CHAOS=False).</div>';
       return;
     }
 
@@ -115,10 +179,10 @@
         <p class="scenario-desc">${escapeHtml(sc.short_description)}</p>
         <div class="scenario-actions">
           <button class="btn btn-primary btn-sm" data-action="trigger" data-key="${escapeHtml(sc.key)}" type="button">
-            Trigger failure
+            Вызвать сбой
           </button>
           <button class="btn btn-secondary btn-sm" data-action="storm" data-key="${escapeHtml(sc.key)}" type="button">
-            Storm &times;20
+            Шторм &times;20
           </button>
         </div>
       </div>`
@@ -132,10 +196,10 @@
 
     if (mode === "single") {
       const isQueued = data.status === "queued";
-      const title = isQueued ? "Incident queued for AI triage" : "Deduplicated by Redis (5m window)";
+      const title = isQueued ? "Инцидент поставлен в очередь ARQ" : "Дубликат отсечён Redis (окно 5 мин)";
       const detail = isQueued
-        ? `Fingerprint ${escapeHtml(data.fingerprint.slice(0, 12))}... accepted. Worker investigating.`
-        : `Duplicate alert dropped in <1 ms without touching PostgreSQL or LLM.`;
+        ? `Отпечаток ${escapeHtml(data.fingerprint.slice(0, 12))}... принят. Воркер начал расследование.`
+        : `Повторный алерт отброшен за <1 мс без нагрузки на PostgreSQL и лимиты LLM.`;
       el.innerHTML = `
         <div class="sim-feedback-title">${title}</div>
         <div class="sim-feedback-meta">${detail}</div>
@@ -147,11 +211,11 @@
       const savedPct = Math.round((data.deduplicated / Math.max(1, data.total_sent)) * 100);
       const queuedPct = Math.max(3, Math.round((data.queued / Math.max(1, data.total_sent)) * 100));
       el.innerHTML = `
-        <div class="sim-feedback-title">Error Storm: ${escapeHtml(data.service_name)}</div>
+        <div class="sim-feedback-title">Шторм ошибок: ${escapeHtml(data.service_name)}</div>
         <div class="sim-feedback-meta">
-          ${data.total_sent} sent &middot; ${data.queued} queued &middot; ${data.deduplicated} blocked by Redis (${savedPct}% saved) &middot; ${data.elapsed_ms} ms
+          Отправлено ${data.total_sent} &middot; В очередь: ${data.queued} &middot; Отсечено Redis: ${data.deduplicated} (${savedPct}%) &middot; ${data.elapsed_ms} мс
         </div>
-        <div class="storm-bar" title="Queued vs Deduplicated">
+        <div class="storm-bar" title="В очередь vs Отсечено Redis">
           <div class="storm-bar-queued" style="width: ${queuedPct}%"></div>
           <div class="storm-bar-dedup" style="width: ${100 - queuedPct}%"></div>
         </div>
@@ -169,12 +233,12 @@
     if (!state.incidents.length) {
       const emptyLabel =
         state.incidentFilter === "closed"
-          ? "No closed incidents yet."
-          : "All clear - no active incidents.";
+          ? "Закрытых инцидентов пока нет."
+          : "Всё спокойно — активных инцидентов нет.";
       const emptyHint =
         state.incidentFilter === "closed"
-          ? "Resolved incidents appear here after you close them."
-          : "Trigger a failure scenario on the left to watch live RAG + MCP triage.";
+          ? "После закрытия разобранные инциденты переместятся в этот раздел."
+          : "Запустите любой сценарий сбоя слева, чтобы увидеть живую работу RAG + MCP + Gemini.";
       list.innerHTML = `
         <div class="empty-state">
           <p class="empty-title">${emptyLabel}</p>
@@ -195,7 +259,7 @@
         <button class="incident-row${selectedClass}" data-incident-id="${escapeHtml(inc.id)}" type="button">
           <span class="status-pill-tag status-${escapeHtml(inc.status)}">
             <span class="dot ${statusDotClass(inc.status)}"></span>
-            ${escapeHtml(inc.status)}
+            ${escapeHtml(statusLabel(inc.status))}
           </span>
           <div class="incident-main">
             <div class="incident-topline">
@@ -205,7 +269,7 @@
             <p class="incident-summary">${escapeHtml(headline)}</p>
           </div>
           <div class="incident-right">
-            ${confidence ? `<span class="confidence-tag">${escapeHtml(confidence)}</span>` : ""}
+            ${confidence ? `<span class="confidence-tag conf-${escapeHtml(confidence)}">${escapeHtml(confidenceLabel(confidence))}</span>` : ""}
             <span>${escapeHtml(formatRelativeTime(inc.created_at))}</span>
           </div>
         </button>`;
@@ -217,26 +281,33 @@
     document.getElementById("nav-runbook-count").textContent = String(state.documents.length);
     const tbody = document.getElementById("runbook-table-body");
     if (!state.documents.length) {
-      tbody.innerHTML = '<tr><td colspan="5" class="table-empty">No runbooks indexed yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" class="table-empty">В базе знаний пока нет документов.</td></tr>';
       return;
     }
 
     tbody.innerHTML = state.documents
-      .map(
-        (doc) => `
-      <tr>
+      .map((doc) => {
+        const typeLabel = SOURCE_TYPE_LABELS[doc.source_type] || doc.source_type;
+        const typeClass = doc.source_type === "postmortem" ? "type-tag-postmortem" : "type-tag-runbook";
+        return `
+      <tr class="doc-row" data-doc-id="${escapeHtml(doc.id)}">
         <td><strong>${escapeHtml(doc.title)}</strong></td>
-        <td><span class="service-tag">${escapeHtml(doc.source_type)}</span></td>
+        <td><span class="service-tag ${typeClass}">${escapeHtml(typeLabel)}</span></td>
         <td class="num mono">${doc.chunk_count}</td>
         <td>
           <span class="status-pill-tag status-${escapeHtml(doc.status)}">
             <span class="dot ${statusDotClass(doc.status)}"></span>
-            ${escapeHtml(doc.status)}
+            ${escapeHtml(statusLabel(doc.status))}
           </span>
         </td>
         <td class="num">${escapeHtml(formatRelativeTime(doc.created_at))}</td>
-      </tr>`
-      )
+        <td class="num">
+          <button class="btn-danger-ghost" data-delete-doc="${escapeHtml(doc.id)}" type="button" title="Удалить документ">
+            Удалить
+          </button>
+        </td>
+      </tr>`;
+      })
       .join("");
   }
 
@@ -256,22 +327,24 @@
       report && report.summary ? report.summary : `${inc.exception_type}: ${inc.error_message}`;
 
     const badges = [
-      `<span class="status-pill-tag status-${escapeHtml(inc.status)}"><span class="dot ${statusDotClass(inc.status)}"></span>${escapeHtml(inc.status)}</span>`,
+      `<span class="status-pill-tag status-${escapeHtml(inc.status)}"><span class="dot ${statusDotClass(inc.status)}"></span>${escapeHtml(statusLabel(inc.status))}</span>`,
       `<span class="service-tag">${escapeHtml(inc.service_name)}</span>`,
     ];
     if (report && report.confidence) {
-      badges.push(`<span class="confidence-tag">Confidence: ${escapeHtml(report.confidence)}</span>`);
+      badges.push(
+        `<span class="confidence-tag conf-${escapeHtml(report.confidence)}">Уверенность: ${escapeHtml(confidenceLabel(report.confidence))}</span>`
+      );
     }
     document.getElementById("drawer-badges").innerHTML = badges.join("");
 
     document.getElementById("drawer-meta").innerHTML = `
-      <span>Exception: <code class="mono">${escapeHtml(inc.exception_type)}</code></span>
+      <span>Исключение: <code class="mono">${escapeHtml(inc.exception_type)}</code></span>
       <span>Request ID: <code class="mono">${escapeHtml(inc.request_id || "N/A")}</code></span>
-      <span>Created: ${escapeHtml(formatRelativeTime(inc.created_at))}</span>
+      <span>Создан: ${escapeHtml(formatRelativeTime(inc.created_at))} (${escapeHtml(formatLocalTime(inc.created_at))})</span>
     `;
 
-    const closeBtn = document.getElementById("btn-drawer-close-incident");
-    closeBtn.classList.toggle("is-hidden", inc.status === "CLOSED");
+    document.getElementById("btn-drawer-postmortem").classList.toggle("is-hidden", !report);
+    document.getElementById("btn-drawer-close-incident").classList.toggle("is-hidden", inc.status === "CLOSED");
 
     document.querySelectorAll("[data-drawer-tab]").forEach((btn) => {
       btn.classList.toggle("is-active", btn.dataset.drawerTab === state.drawerTab);
@@ -283,15 +356,15 @@
       if (!report) {
         body.innerHTML = `
           <div class="callout-box">
-            <strong>Status: ${escapeHtml(inc.status)}</strong><br>
+            <strong>Статус: ${escapeHtml(statusLabel(inc.status))}</strong><br>
             ${
               inc.status === "FAILED"
-                ? "Worker failed to complete AI investigation. Inspect raw logs &amp; traceback."
-                : "ARQ worker is executing Hybrid RAG, MCP diagnostics, and Gemini synthesis..."
+                ? "Воркер не смог завершить расследование. Проверьте вкладку «Логи и стектрейс»."
+                : "Воркер ARQ выполняет гибридный поиск в БЗ, опрос MCP-инструментов и синтез отчёта..."
             }
           </div>
           <div class="detail-block" style="margin-top: 18px;">
-            <h3 class="detail-label">Error Message</h3>
+            <h3 class="detail-label">Текст ошибки</h3>
             <p class="detail-text mono">${escapeHtml(inc.error_message)}</p>
           </div>
         `;
@@ -302,23 +375,48 @@
         .map((step) => `<li>${escapeHtml(step)}</li>`)
         .join("");
 
-      const runbookHtml = report.runbook_reference
-        ? `<div class="detail-block"><h3 class="detail-label">Matched Runbook Section</h3><span class="service-tag">${escapeHtml(report.runbook_reference)}</span></div>`
-        : "";
+      const ragChunks = trace && Array.isArray(trace.rag_chunks) ? trace.rag_chunks : [];
+      const topSource = ragChunks.length ? ragChunks[0] : null;
+      let sourceBlockHtml = "";
+      if (topSource && topSource.document_id) {
+        const srcType = SOURCE_TYPE_LABELS[topSource.source_type] || "Runbook";
+        sourceBlockHtml = `
+          <div class="detail-block">
+            <h3 class="detail-label">Использованный источник из Базы знаний</h3>
+            <button
+              class="source-link-card"
+              type="button"
+              data-open-doc="${escapeHtml(topSource.document_id)}"
+              data-open-chunk="${escapeHtml(topSource.chunk_id)}"
+            >
+              <div class="source-link-meta">
+                <span class="source-link-title">${escapeHtml(srcType)}: ${escapeHtml(topSource.document_title || report.runbook_reference || "Документ")}</span>
+                <span class="source-link-sub">Раздел: ${escapeHtml(topSource.section_header)} &middot; реранк ${escapeHtml(topSource.score)}</span>
+              </div>
+              <span class="source-link-cta">Открыть фрагмент в БЗ &rarr;</span>
+            </button>
+          </div>`;
+      } else if (report.runbook_reference) {
+        sourceBlockHtml = `
+          <div class="detail-block">
+            <h3 class="detail-label">Использованный источник из Базы знаний</h3>
+            <span class="service-tag">${escapeHtml(report.runbook_reference)}</span>
+          </div>`;
+      }
 
       body.innerHTML = `
         <div class="detail-block">
-          <h3 class="detail-label">Root Cause</h3>
+          <h3 class="detail-label">Причина сбоя</h3>
           <div class="callout-box">${escapeHtml(report.root_cause)}</div>
         </div>
-        ${runbookHtml}
+        ${sourceBlockHtml}
         <div class="detail-block">
-          <h3 class="detail-label">Remediation Steps</h3>
-          <ol class="step-list">${stepsHtml || "<li>No automated remediation steps returned.</li>"}</ol>
+          <h3 class="detail-label">Шаги по устранению</h3>
+          <ol class="step-list">${stepsHtml || "<li>Шаги не указаны.</li>"}</ol>
         </div>
         <div class="detail-block">
-          <h3 class="detail-label">Cited Evidence</h3>
-          <pre class="code-block">${escapeHtml((report.evidence_logs || []).join("\n") || "No cited evidence lines.")}</pre>
+          <h3 class="detail-label">Подтверждающие строки логов</h3>
+          <pre class="code-block">${escapeHtml((report.evidence_logs || []).join("\n") || "Нет цитат из логов.")}</pre>
         </div>
       `;
       return;
@@ -330,8 +428,8 @@
           <div class="callout-box">
             ${
               report
-                ? "Detailed X-Ray trace was not captured for this earlier incident."
-                : "Waiting for worker to finish investigation trace..."
+                ? "Подробная трассировка не сохранена для этого более раннего инцидента."
+                : "Ожидание завершения трассировки воркером..."
             }
           </div>
         `;
@@ -340,21 +438,31 @@
 
       const ragChunks = Array.isArray(trace.rag_chunks) ? trace.rag_chunks : [];
       const mcpCalls = Array.isArray(trace.mcp_calls) ? trace.mcp_calls : [];
+      const toolCallsCount = trace.tool_call_count !== undefined ? trace.tool_call_count : mcpCalls.length;
 
       const ragHtml = ragChunks.length
         ? ragChunks
-            .map(
-              (ch, i) => `
+            .map((ch, i) => {
+              const typeBadge = SOURCE_TYPE_LABELS[ch.source_type] || "Runbook";
+              const openBtn = ch.document_id
+                ? `<button class="btn-link btn-xs" type="button" data-open-doc="${escapeHtml(ch.document_id)}" data-open-chunk="${escapeHtml(ch.chunk_id)}">Показать в документе &rarr;</button>`
+                : "";
+              return `
           <div class="trace-item">
             <div class="trace-item-head">
-              <strong>#${i + 1} ${escapeHtml(ch.section_header)}</strong>
-              <span class="mono">rerank ${escapeHtml(ch.score)}</span>
+              <div>
+                <strong>#${i + 1} ${escapeHtml(ch.section_header)}</strong>
+                <span class="service-tag" style="margin-left:6px;">${escapeHtml(typeBadge)}</span>
+              </div>
+              <span class="mono">реранк ${escapeHtml(ch.score)}</span>
             </div>
+            ${ch.document_title ? `<div class="source-link-sub" style="margin-bottom:5px;">Документ: ${escapeHtml(ch.document_title)}</div>` : ""}
             <p class="trace-preview">${escapeHtml(ch.preview)}</p>
-          </div>`
-            )
+            ${openBtn ? `<div class="trace-item-foot"><span></span>${openBtn}</div>` : ""}
+          </div>`;
+            })
             .join("")
-        : '<p class="trace-preview" style="margin-top:6px;">Graceful degradation: 0 runbook chunks matched; diagnosis relied on live MCP evidence.</p>';
+        : '<p class="trace-preview" style="margin-top:6px;">Релевантных фрагментов в БЗ не найдено (режим Graceful Degradation): диагноз поставлен только по живым логам и стектрейсу.</p>';
 
       const mcpHtml = mcpCalls.length
         ? mcpCalls
@@ -363,35 +471,37 @@
           <div class="trace-item">
             <div class="trace-item-head">
               <strong class="mono">${escapeHtml(call.tool)}(${escapeHtml(JSON.stringify(call.args))})</strong>
-              <span class="mono">step ${escapeHtml(call.step)}</span>
+              <span class="mono">раунд ${escapeHtml(call.step)}</span>
             </div>
             <pre class="code-block">${escapeHtml(call.result)}</pre>
           </div>`
             )
             .join("")
-        : '<p class="trace-preview" style="margin-top:6px;">No MCP tool calls were invoked by the model.</p>';
+        : '<p class="trace-preview" style="margin-top:6px;">Модель не вызывала MCP-инструменты.</p>';
+
+      const confText = report && report.confidence ? confidenceLabel(report.confidence) : "-";
 
       body.innerHTML = `
         <div class="trace-stage">
           <div class="trace-stage-head">
-            <span class="trace-stage-title">1. Hybrid RAG (pgvector + FTS RRF + Cross-Encoder)</span>
-            <span class="service-tag">${ragChunks.length} chunk(s)</span>
+            <span class="trace-stage-title">1. Гибридный поиск (pgvector + FTS RRF + Cross-Encoder)</span>
+            <span class="service-tag">${ragChunks.length} фрагм.</span>
           </div>
           ${ragHtml}
         </div>
         <div class="trace-stage">
           <div class="trace-stage-head">
-            <span class="trace-stage-title">2. MCP Diagnostic Tool Calls</span>
-            <span class="service-tag">${mcpCalls.length} call(s)</span>
+            <span class="trace-stage-title">2. Вызовы MCP-инструментов</span>
+            <span class="service-tag">${toolCallsCount} вызов(ов) &middot; ${escapeHtml(trace.iterations)} раунд(а)</span>
           </div>
           ${mcpHtml}
         </div>
         <div class="trace-stage">
           <div class="trace-stage-head">
-            <span class="trace-stage-title">3. Structured Synthesis (Gemini)</span>
-            <span class="service-tag mono">${escapeHtml(trace.duration_ms)} ms</span>
+            <span class="trace-stage-title">3. Синтез отчёта (Gemini)</span>
+            <span class="service-tag mono">${escapeHtml(trace.duration_ms)} мс</span>
           </div>
-          <p class="trace-preview">Completed in ${escapeHtml(trace.iterations)} tool-calling iteration(s) with validated RootCauseReport JSON output.</p>
+          <p class="trace-preview">Выполнено ${toolCallsCount} вызов(ов) MCP-инструментов за ${escapeHtml(trace.iterations)} раунд(а) &middot; Уверенность: ${escapeHtml(confText)}.</p>
         </div>
       `;
       return;
@@ -403,25 +513,103 @@
           .map(
             (entry) => `
         <div class="log-row">
+          <span class="log-time">${escapeHtml(formatLocalTime(entry.created_at))}</span>
           <span class="log-level lvl-${escapeHtml(entry.level)}">${escapeHtml(entry.level)}</span>
-          <div>
-            <div>${escapeHtml(entry.message)}</div>
-          </div>
+          <div>${escapeHtml(entry.message)}</div>
         </div>`
           )
           .join("")
-      : '<div class="empty-inline" style="padding:12px;">No correlated service logs recorded for this request_id.</div>';
+      : '<div class="empty-inline" style="padding:12px;">Логи для этого request_id не найдены (телеметрия отсутствует).</div>';
 
     body.innerHTML = `
       <div class="detail-block">
-        <h3 class="detail-label">Correlated Service Logs (${escapeHtml(inc.request_id || "none")})</h3>
+        <h3 class="detail-label">Коррелированные логи сервиса (${escapeHtml(inc.request_id || "нет")})</h3>
         <div class="panel" style="overflow:hidden;">${logsHtml}</div>
       </div>
       <div class="detail-block">
-        <h3 class="detail-label">Raw Traceback</h3>
+        <h3 class="detail-label">Исходный стектрейс (Traceback)</h3>
         <pre class="code-block">${escapeHtml(inc.traceback_text)}</pre>
       </div>
     `;
+  }
+
+  function renderDocDrawer() {
+    const doc = state.selectedDocumentDetail;
+    const backdrop = document.getElementById("doc-drawer-backdrop");
+    if (!doc) {
+      backdrop.classList.add("is-hidden");
+      return;
+    }
+    backdrop.classList.remove("is-hidden");
+
+    const typeLabel = SOURCE_TYPE_LABELS[doc.source_type] || doc.source_type;
+    const typeClass = doc.source_type === "postmortem" ? "type-tag-postmortem" : "type-tag-runbook";
+    document.getElementById("doc-drawer-title").textContent = doc.title;
+    document.getElementById("doc-drawer-badges").innerHTML = `
+      <span class="service-tag ${typeClass}">${escapeHtml(typeLabel)}</span>
+      <span class="status-pill-tag status-${escapeHtml(doc.status)}"><span class="dot ${statusDotClass(doc.status)}"></span>${escapeHtml(statusLabel(doc.status))}</span>
+    `;
+    document.getElementById("doc-drawer-meta").innerHTML = `
+      <span>Фрагментов: <strong class="mono">${doc.chunks.length}</strong></span>
+      <span>Добавлен: ${escapeHtml(formatRelativeTime(doc.created_at))} (${escapeHtml(formatLocalTime(doc.created_at))})</span>
+    `;
+
+    document.querySelectorAll("[data-doc-tab]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.docTab === state.docDrawerTab);
+    });
+
+    const body = document.getElementById("doc-drawer-body");
+    if (state.docDrawerTab === "raw") {
+      body.innerHTML = `<pre class="code-block">${escapeHtml(doc.raw_content)}</pre>`;
+      return;
+    }
+
+    if (!doc.chunks.length) {
+      body.innerHTML = '<div class="callout-box">Документ ещё не разбит на фрагменты или ожидает воркера ARQ.</div>';
+      return;
+    }
+
+    body.innerHTML = doc.chunks
+      .map((chunk) => {
+        const isHit = state.highlightChunkId && String(chunk.id) === String(state.highlightChunkId);
+        return `
+        <div class="doc-chunk-card${isHit ? " is-highlighted" : ""}" id="doc-chunk-${escapeHtml(chunk.id)}">
+          <div class="doc-chunk-head">
+            <div>
+              <strong>#${chunk.chunk_index + 1} ${escapeHtml(chunk.section_header || "Общий раздел")}</strong>
+            </div>
+            ${isHit ? '<span class="chunk-hit-badge">Использовано ИИ в расследовании</span>' : ""}
+          </div>
+          <p class="trace-preview">${escapeHtml(chunk.content)}</p>
+        </div>`;
+      })
+      .join("");
+
+    if (state.highlightChunkId) {
+      const target = document.getElementById(`doc-chunk-${state.highlightChunkId}`);
+      if (target) {
+        requestAnimationFrame(() => target.scrollIntoView({ behavior: "smooth", block: "center" }));
+      }
+    }
+  }
+
+  async function openDocumentReader(docId, highlightChunkId = null) {
+    try {
+      const doc = await apiJson(`/api/v1/documents/${encodeURIComponent(docId)}`);
+      state.selectedDocumentDetail = doc;
+      state.highlightChunkId = highlightChunkId;
+      state.docDrawerTab = "chunks";
+
+      // Close incident drawer if open and switch to Knowledge Base tab so the source context is clear.
+      state.selectedIncidentId = null;
+      state.selectedIncidentDetail = null;
+      renderDrawer();
+      renderIncidents();
+      switchView("runbooks");
+      renderDocDrawer();
+    } catch (err) {
+      showToast(`Не удалось открыть документ: ${err.message}`);
+    }
   }
 
   async function refreshSystem() {
@@ -485,18 +673,13 @@
       state.selectedIncidentDetail = await apiJson(`/api/v1/incidents/${incidentId}`);
       renderDrawer();
     } catch (err) {
-      showToast(`Failed to load incident: ${err.message}`);
+      showToast(`Не удалось загрузить инцидент: ${err.message}`);
     }
   }
 
   // Event Wiring
   document.querySelectorAll(".nav-tab").forEach((tab) => {
-    tab.addEventListener("click", () => {
-      state.activeView = tab.dataset.view;
-      document.querySelectorAll(".nav-tab").forEach((t) => t.classList.toggle("is-active", t === tab));
-      document.querySelectorAll(".view").forEach((v) => v.classList.toggle("is-active", v.id === `view-${state.activeView}`));
-      if (state.activeView === "runbooks") refreshDocuments().catch(() => {});
-    });
+    tab.addEventListener("click", () => switchView(tab.dataset.view));
   });
 
   document.querySelectorAll(".seg-btn").forEach((btn) => {
@@ -510,7 +693,7 @@
   document.getElementById("btn-live-toggle").addEventListener("click", () => {
     state.liveEnabled = !state.liveEnabled;
     document.getElementById("dot-live").className = state.liveEnabled ? "dot dot-emerald" : "dot dot-slate";
-    document.getElementById("label-live").textContent = state.liveEnabled ? "Live 2s" : "Paused";
+    document.getElementById("label-live").textContent = state.liveEnabled ? "Авто 2с" : "Пауза";
   });
 
   document.getElementById("scenario-list").addEventListener("click", async (event) => {
@@ -529,7 +712,7 @@
       }
       await refreshIncidents();
     } catch (err) {
-      showToast(`Simulation failed: ${err.message}`);
+      showToast(`Ошибка симуляции: ${err.message}`);
     } finally {
       button.disabled = false;
     }
@@ -538,9 +721,9 @@
   document.getElementById("btn-reset-dedup").addEventListener("click", async () => {
     try {
       const res = await apiJson("/chaos/reset-dedup", { method: "POST" });
-      showToast(`Cleared ${res.cleared} deduplication key(s) from Redis.`);
+      showToast(`Сброшено ключей дедупликации в Redis: ${res.cleared}.`);
     } catch (err) {
-      showToast(`Reset failed: ${err.message}`);
+      showToast(`Ошибка сброса: ${err.message}`);
     }
   });
 
@@ -555,6 +738,12 @@
       state.drawerTab = btn.dataset.drawerTab;
       renderDrawer();
     });
+  });
+
+  document.getElementById("drawer-body").addEventListener("click", (event) => {
+    const sourceBtn = event.target.closest("[data-open-doc]");
+    if (!sourceBtn) return;
+    openDocumentReader(sourceBtn.dataset.openDoc, sourceBtn.dataset.openChunk || null);
   });
 
   document.getElementById("btn-drawer-dismiss").addEventListener("click", () => {
@@ -577,10 +766,76 @@
     if (!state.selectedIncidentId) return;
     try {
       await apiJson(`/api/v1/incidents/${state.selectedIncidentId}/close`, { method: "POST" });
-      showToast("Incident marked CLOSED.");
+      showToast("Инцидент переведён в статус «Закрыто».");
       await refreshIncidents();
     } catch (err) {
-      showToast(`Failed to close: ${err.message}`);
+      showToast(`Не удалось закрыть: ${err.message}`);
+    }
+  });
+
+  document.getElementById("btn-drawer-postmortem").addEventListener("click", async () => {
+    if (!state.selectedIncidentId) return;
+    const btn = document.getElementById("btn-drawer-postmortem");
+    btn.disabled = true;
+    try {
+      const res = await apiJson(`/api/v1/incidents/${state.selectedIncidentId}/postmortem`, {
+        method: "POST",
+      });
+      state.selectedIncidentId = null;
+      state.selectedIncidentDetail = null;
+      renderDrawer();
+      renderIncidents();
+      switchView("runbooks");
+      await refreshDocuments();
+      showToast(`Postmortem поставлен в очередь ARQ (статус: ${statusLabel(res.status)}).`);
+    } catch (err) {
+      showToast(`Не удалось создать Postmortem: ${err.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Knowledge Base Table & Document Reader Drawer
+  document.getElementById("runbook-table-body").addEventListener("click", async (event) => {
+    const deleteBtn = event.target.closest("[data-delete-doc]");
+    if (deleteBtn) {
+      event.stopPropagation();
+      const docId = deleteBtn.dataset.deleteDoc;
+      deleteBtn.disabled = true;
+      try {
+        await apiJson(`/api/v1/documents/${encodeURIComponent(docId)}`, { method: "DELETE" });
+        showToast("Документ удалён из базы знаний.");
+        await refreshDocuments();
+      } catch (err) {
+        showToast(`Не удалось удалить: ${err.message}`);
+        deleteBtn.disabled = false;
+      }
+      return;
+    }
+
+    const row = event.target.closest("tr[data-doc-id]");
+    if (!row) return;
+    openDocumentReader(row.dataset.docId, null);
+  });
+
+  document.querySelectorAll("[data-doc-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.docDrawerTab = btn.dataset.docTab;
+      renderDocDrawer();
+    });
+  });
+
+  document.getElementById("btn-doc-drawer-dismiss").addEventListener("click", () => {
+    state.selectedDocumentDetail = null;
+    state.highlightChunkId = null;
+    renderDocDrawer();
+  });
+
+  document.getElementById("doc-drawer-backdrop").addEventListener("click", (event) => {
+    if (event.target.id === "doc-drawer-backdrop") {
+      state.selectedDocumentDetail = null;
+      state.highlightChunkId = null;
+      renderDocDrawer();
     }
   });
 
@@ -619,7 +874,7 @@
       renderSimFeedback("single", res);
       await refreshIncidents();
     } catch (err) {
-      showToast(`Webhook failed: ${err.message}`);
+      showToast(`Ошибка вебхука: ${err.message}`);
     } finally {
       submitBtn.disabled = false;
     }
@@ -641,10 +896,10 @@
       });
       document.getElementById("runbook-modal-backdrop").classList.add("is-hidden");
       document.getElementById("runbook-form").reset();
-      showToast(`Runbook queued (status: ${res.status}).`);
+      showToast(`Документ поставлен в очередь ARQ (статус: ${statusLabel(res.status)}).`);
       await refreshDocuments();
     } catch (err) {
-      showToast(`Indexing failed: ${err.message}`);
+      showToast(`Ошибка индексации: ${err.message}`);
     } finally {
       submitBtn.disabled = false;
     }

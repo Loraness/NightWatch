@@ -1,8 +1,17 @@
 import uuid
-from datetime import datetime
-from typing import Literal
+from datetime import UTC, datetime
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+
+def _ensure_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+UtcDatetime = Annotated[datetime, AfterValidator(_ensure_utc)]
 
 
 class IncidentWebhookPayload(BaseModel):
@@ -31,7 +40,7 @@ class IncidentStatusResponse(BaseModel):
     error_message: str
     status: str
     ai_report: dict | None
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class ServiceLogResponse(BaseModel):
@@ -42,7 +51,7 @@ class ServiceLogResponse(BaseModel):
     service_name: str
     level: str
     message: str
-    created_at: datetime
+    created_at: UtcDatetime
 
 
 class IncidentDetailResponse(BaseModel):
@@ -57,7 +66,7 @@ class IncidentDetailResponse(BaseModel):
     traceback_text: str
     status: str
     ai_report: dict | None
-    created_at: datetime
+    created_at: UtcDatetime
     logs: list[ServiceLogResponse] = Field(default_factory=list)
 
 

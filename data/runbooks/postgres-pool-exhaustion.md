@@ -16,3 +16,8 @@
 - Never call external network APIs inside an open SQL transaction; fetch/commit DB state before or after remote calls.
 - Enable `pool_pre_ping=True` on `create_async_engine` and consider deploying PgBouncer in transaction pooling mode if worker concurrency exceeds `max_connections`.
 - If a recent pool configuration release (`v2.18.4`) triggered the regression, roll back the pool settings or restore `pool_size=10`, `max_overflow=20` with bounded `statement_timeout`.
+
+## Post-Fix Verification
+- Monitor checked-out connections in `pg_stat_activity` for 10 minutes after deployment to ensure `idle in transaction` count stays near zero.
+- Confirm p99 checkout endpoint latency drops back below 250 ms and `QueuePool` wait timeouts stop appearing in `service_logs`.
+
