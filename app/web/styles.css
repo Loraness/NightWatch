@@ -716,23 +716,6 @@ body {
 }
 
 /* Knowledge Base */
-.kb-explainer {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 16px;
-  padding: 12px 16px;
-  border-radius: var(--radius-md);
-  background-color: var(--bg-surface-1);
-  border: 1px solid var(--border-subtle);
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.kb-explainer strong {
-  color: var(--text-primary);
-}
-
 .table-panel {
   overflow-x: auto;
 }
@@ -1294,8 +1277,7 @@ body {
     grid-template-columns: 1fr;
   }
 
-  .bench-grid,
-  .kb-explainer {
+  .bench-grid {
     grid-template-columns: 1fr;
   }
 
