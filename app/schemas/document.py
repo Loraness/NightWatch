@@ -1,8 +1,9 @@
 import uuid
-from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.incident import UtcDatetime
 
 
 class DocumentCreate(BaseModel):
@@ -24,4 +25,34 @@ class DocumentStatusResponse(BaseModel):
     title: str
     source_type: str
     status: str
-    created_at: datetime
+    created_at: UtcDatetime
+
+
+class DocumentListItemResponse(BaseModel):
+    id: uuid.UUID
+    title: str
+    source_type: str
+    status: str
+    chunk_count: int
+    created_at: UtcDatetime
+
+
+class DocumentChunkResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    chunk_index: int
+    section_header: str | None
+    content: str
+
+
+class DocumentDetailResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    title: str
+    source_type: str
+    status: str
+    raw_content: str
+    created_at: UtcDatetime
+    chunks: list[DocumentChunkResponse] = Field(default_factory=list)

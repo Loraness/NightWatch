@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 from arq.connections import RedisSettings
 from sqlalchemy import text, update
 
+from app.bot.notifier import notify_incident_resolved
 from app.config import settings
 from app.database import async_session_maker, engine
 from app.models import Document, DocumentChunk, Incident
@@ -16,7 +17,7 @@ from app.services.embeddings import (
     get_embedding_service,
     get_reranker_service,
 )
-from app.services.investigator import investigate_incident
+from app.services.investigator import investigate_incident_with_trace
 from app.services.llm_client import GeminiClient
 
 logger = logging.getLogger("nightwatch.worker")
@@ -113,16 +114,19 @@ async def investigate_incident_task(ctx: dict, incident_id: str) -> str:
             )
             llm_client: GeminiClient = ctx.get("llm_client") or GeminiClient()
 
-            report = await investigate_incident(
+            report, trace = await investigate_incident_with_trace(
                 session=session,
                 incident=incident,
                 llm_client=llm_client,
                 embedder=embedder,
                 reranker=reranker,
             )
-            incident.ai_report = report.model_dump(mode="json")
+            report_payload = report.model_dump(mode="json")
+            report_payload["trace"] = trace
+            incident.ai_report = report_payload
             incident.status = "RESOLVED"
             await session.commit()
+            await notify_incident_resolved(incident)
             return "resolved"
         except Exception:
             await session.rollback()

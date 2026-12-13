@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NightWatch — Консоль дежурного инженера</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a href="/" class="brand" aria-label="NightWatch">
+          <span class="brand-mark" aria-hidden="true">NW</span>
+          <span class="brand-name">NightWatch</span>
+        </a>
+        <nav class="nav-tabs" aria-label="Навигация">
+          <button class="nav-tab is-active" data-view="incidents" type="button">
+            Инциденты
+            <span class="nav-badge" id="nav-open-count">0</span>
+          </button>
+          <button class="nav-tab" data-view="runbooks" type="button">
+            База знаний
+            <span class="nav-badge" id="nav-runbook-count">0</span>
+          </button>
+          <button class="nav-tab" data-view="benchmarks" type="button">
+            Бенчмарки
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="status-pill" id="pill-api" title="Статус API-сервера FastAPI">
+          <span class="dot dot-emerald"></span>
+          <span>API</span>
+        </div>
+        <div class="status-pill" id="pill-telegram" title="Проверка конфигурации TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID">
+          <span class="dot dot-slate" id="dot-telegram"></span>
+          <span id="label-telegram">Telegram</span>
+        </div>
+        <button class="btn-subtle btn-live" id="btn-live-toggle" type="button" title="Включить или поставить на паузу автообновление каждые 2 секунды">
+          <span class="dot dot-emerald" id="dot-live"></span>
+          <span id="label-live">Авто 2с</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <!-- VIEW 1: INCIDENTS WORKBENCH -->
+    <section class="view is-active" id="view-incidents">
+      <div class="workbench">
+        <!-- Left Column: Fault Simulator -->
+        <aside class="panel simulator-panel">
+          <div class="panel-head">
+            <div>
+              <h1 class="panel-title">Симулятор сбоев</h1>
+              <p class="panel-subtitle">Вызовите реальный сбой с логами в БД и проследите автоматический разбор.</p>
+            </div>
+          </div>
+
+          <div class="simulator-toolbar">
+            <button class="btn btn-secondary btn-sm" id="btn-open-custom-modal" type="button">
+              Свой инцидент
+            </button>
+            <button class="btn btn-ghost btn-sm" id="btn-reset-dedup" type="button" title="Удалить ключи 5-минутной дедупликации в Redis для повторного запуска">
+              Сбросить дедуп (5 мин)
+            </button>
+          </div>
+
+          <div class="scenario-list" id="scenario-list">
+            <div class="empty-inline">Загрузка сценариев...</div>
+          </div>
+
+          <div class="sim-feedback is-hidden" id="sim-feedback" role="status" aria-live="polite"></div>
+        </aside>
+
+        <!-- Right Column: Incident Queue -->
+        <section class="panel queue-panel">
+          <div class="queue-head">
+            <div class="queue-title-group">
+              <h2 class="panel-title">Очередь инцидентов</h2>
+              <div class="summary-strip" id="queue-summary">
+                <span><strong id="cnt-open">0</strong> открыто</span>
+                <span class="sep">/</span>
+                <span><strong id="cnt-resolved">0</strong> разобрано</span>
+                <span class="sep">/</span>
+                <span><strong id="cnt-closed">0</strong> закрыто</span>
+              </div>
+            </div>
+
+            <div class="segmented" role="tablist" aria-label="Фильтр инцидентов">
+              <button class="seg-btn is-active" data-filter="open" type="button">Активные</button>
+              <button class="seg-btn" data-filter="closed" type="button">Закрытые</button>
+              <button class="seg-btn" data-filter="all" type="button">Все</button>
+            </div>
+          </div>
+
+          <div class="incident-list" id="incident-list">
+            <div class="empty-state">
+              <p class="empty-title">Загрузка инцидентов...</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- VIEW 2: KNOWLEDGE BASE -->
+    <section class="view" id="view-runbooks">
+      <div class="section-head">
+        <div>
+          <h1 class="page-title">База знаний (Runbooks &amp; Postmortems)</h1>
+          <p class="page-subtitle">Документация индексируется в pgvector (HNSW) и полнотекстовый поиск PostgreSQL.</p>
+        </div>
+        <button class="btn btn-primary" id="btn-open-runbook-modal" type="button">
+          Добавить документ
+        </button>
+      </div>
+
+      <div class="panel table-panel">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Документ</th>
+              <th>Тип</th>
+              <th class="num">Фрагментов</th>
+              <th>Статус</th>
+              <th class="num">Добавлен</th>
+              <th class="num"></th>
+            </tr>
+          </thead>
+          <tbody id="runbook-table-body">
+            <tr>
+              <td colspan="6" class="table-empty">Загрузка базы знаний...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VIEW 3: BENCHMARKS -->
+    <section class="view" id="view-benchmarks">
+      <div class="section-head">
+        <div>
+          <h1 class="page-title">Измеренные метрики системы</h1>
+          <p class="page-subtitle">Воспроизводимые замеры на локальном PostgreSQL 16 + pgvector и тестовом наборе из 25 инцидентов.</p>
+        </div>
+      </div>
+
+      <div class="bench-grid">
+        <article class="panel bench-card">
+          <div class="bench-card-head">
+            <h2 class="bench-title">Векторный поиск (100 000 чанков, 384D)</h2>
+            <span class="bench-highlight">в 12.7x быстрее</span>
+          </div>
+          <p class="bench-desc">Задержка p95 по EXPLAIN ANALYZE: точный перебор против приближённых индексов pgvector.</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-meta"><span>Без индекса (Seq Scan)</span><span class="mono">38.48 мс &middot; 100% Recall@5</span></div>
+              <div class="bar-track"><div class="bar-fill bar-muted" style="width: 100%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>IVFFlat (lists=100, probes=10)</span><span class="mono">8.24 мс &middot; 100% Recall@5</span></div>
+              <div class="bar-track"><div class="bar-fill bar-amber" style="width: 21.4%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>HNSW (m=16, ef_search=40)</span><span class="mono">3.02 мс &middot; 90% Recall@5</span></div>
+              <div class="bar-track"><div class="bar-fill bar-emerald" style="width: 7.8%"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel bench-card">
+          <div class="bench-card-head">
+            <h2 class="bench-title">Качество RAG + Cross-Encoder (25 инцидентов)</h2>
+            <span class="bench-highlight">MRR 0.980</span>
+          </div>
+          <p class="bench-desc">Рост Recall@3 от чисто векторного поиска к гибридному RRF и локальному реранкеру.</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-meta"><span>Только векторы (Bi-Encoder)</span><span class="mono">88.0% Recall@3 &middot; 0.870 MRR</span></div>
+              <div class="bar-track"><div class="bar-fill bar-muted" style="width: 88%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Гибридный поиск (pgvector + FTS RRF)</span><span class="mono">92.0% Recall@3 &middot; 0.936 MRR</span></div>
+              <div class="bar-track"><div class="bar-fill bar-amber" style="width: 92%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Гибрид + Cross-Encoder Top-20&rarr;3</span><span class="mono">100.0% Recall@3 &middot; 0.980 MRR</span></div>
+              <div class="bar-track"><div class="bar-fill bar-emerald" style="width: 100%"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel bench-card bench-card-wide">
+          <div class="bench-card-head">
+            <h2 class="bench-title">Массовая вставка в PostgreSQL (50 000 строк ServiceLog)</h2>
+            <span class="bench-highlight">в 153.5x быстрее</span>
+          </div>
+          <p class="bench-desc">Одиночные ORM-вставки упираются в 50 000 сетевых RTT; бинарный протокол PostgreSQL COPY пишет потоком через STDIN.</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-meta"><span>Одиночный INSERT в цикле</span><span class="mono">72.36 с (1.0x)</span></div>
+              <div class="bar-track"><div class="bar-fill bar-crimson" style="width: 100%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Батчевый Core INSERT (по 1 000 строк)</span><span class="mono">1.59 с (45.6x)</span></div>
+              <div class="bar-track"><div class="bar-fill bar-amber" style="width: 6%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Протокол asyncpg COPY</span><span class="mono">0.47 с (153.5x)</span></div>
+              <div class="bar-track"><div class="bar-fill bar-emerald" style="width: 2%"></div></div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <!-- SLIDE-OVER INCIDENT X-RAY DRAWER -->
+  <div class="drawer-backdrop is-hidden" id="drawer-backdrop">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <div class="drawer-header">
+        <div class="drawer-header-top">
+          <div class="drawer-badges" id="drawer-badges"></div>
+          <div class="drawer-actions">
+            <button class="btn btn-secondary btn-sm is-hidden" id="btn-drawer-postmortem" type="button">
+              Создать Postmortem в БЗ
+            </button>
+            <button class="btn btn-secondary btn-sm is-hidden" id="btn-drawer-close-incident" type="button">
+              Закрыть инцидент
+            </button>
+            <button class="btn-icon" id="btn-drawer-dismiss" type="button" aria-label="Закрыть панель">
+              &times;
+            </button>
+          </div>
+        </div>
+        <h2 class="drawer-title" id="drawer-title">Детали инцидента</h2>
+        <div class="drawer-meta" id="drawer-meta"></div>
+      </div>
+
+      <div class="drawer-tabs" role="tablist">
+        <button class="drawer-tab is-active" data-drawer-tab="diagnosis" type="button">Диагноз</button>
+        <button class="drawer-tab" data-drawer-tab="trace" type="button">Трассировка ИИ (X-Ray)</button>
+        <button class="drawer-tab" data-drawer-tab="logs" type="button">Логи и стектрейс</button>
+      </div>
+
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+  </div>
+
+  <!-- SLIDE-OVER KNOWLEDGE BASE DOCUMENT READER DRAWER -->
+  <div class="drawer-backdrop is-hidden" id="doc-drawer-backdrop">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="doc-drawer-title">
+      <div class="drawer-header">
+        <div class="drawer-header-top">
+          <div class="drawer-badges" id="doc-drawer-badges"></div>
+          <div class="drawer-actions">
+            <button class="btn-icon" id="btn-doc-drawer-dismiss" type="button" aria-label="Закрыть документ">
+              &times;
+            </button>
+          </div>
+        </div>
+        <h2 class="drawer-title" id="doc-drawer-title">Документ базы знаний</h2>
+        <div class="drawer-meta" id="doc-drawer-meta"></div>
+      </div>
+
+      <div class="drawer-tabs" role="tablist">
+        <button class="drawer-tab is-active" data-doc-tab="chunks" type="button">Фрагменты (чанки)</button>
+        <button class="drawer-tab" data-doc-tab="raw" type="button">Полный Markdown</button>
+      </div>
+
+      <div class="drawer-body" id="doc-drawer-body"></div>
+    </aside>
+  </div>
+
+  <!-- CUSTOM ALERT MODAL -->
+  <div class="modal-backdrop is-hidden" id="custom-modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="custom-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="custom-modal-title">Отправить свой вебхук инцидента</h2>
+        <button class="btn-icon" data-close-modal="custom-modal-backdrop" type="button" aria-label="Закрыть">&times;</button>
+      </div>
+      <form id="custom-alert-form" class="modal-form">
+        <div class="field-row">
+          <label class="field">
+            <span>Сервис</span>
+            <input type="text" id="custom-service" required value="checkout-worker" placeholder="например, billing-api">
+          </label>
+          <label class="field">
+            <span>Тип исключения</span>
+            <input type="text" id="custom-exception" required value="TimeoutError" placeholder="например, TimeoutError">
+          </label>
+        </div>
+        <label class="field">
+          <span>Сообщение об ошибке</span>
+          <input type="text" id="custom-message" required value="Event loop health check timed out during synchronous embedding call" placeholder="Краткое описание сбоя">
+        </label>
+        <label class="field">
+          <span>Стектрейс (Traceback)</span>
+          <textarea id="custom-traceback" rows="5" required>Traceback (most recent call last):
+  File "/app/worker/pipeline.py", line 74, in process_batch
+    vectors = model.encode(texts)
+TimeoutError: worker heartbeat missed for 30.0s</textarea>
+        </label>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close-modal="custom-modal-backdrop" type="button">Отмена</button>
+          <button class="btn btn-primary" type="submit" id="btn-submit-custom">Отправить вебхук</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ADD RUNBOOK MODAL -->
+  <div class="modal-backdrop is-hidden" id="runbook-modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="runbook-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="runbook-modal-title">Добавить документ в базу знаний</h2>
+        <button class="btn-icon" data-close-modal="runbook-modal-backdrop" type="button" aria-label="Закрыть">&times;</button>
+      </div>
+      <form id="runbook-form" class="modal-form">
+        <div class="field-row">
+          <label class="field">
+            <span>Название</span>
+            <input type="text" id="rb-title" required placeholder="например, Kafka Consumer Lag Recovery">
+          </label>
+          <label class="field">
+            <span>Тип документа</span>
+            <select id="rb-type">
+              <option value="runbook">Runbook (инструкция)</option>
+              <option value="postmortem">Postmortem (разбор сбоя)</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Содержимое (Markdown)</span>
+          <textarea id="rb-content" rows="8" required placeholder="# Runbook Title&#10;&#10;## Symptoms&#10;...&#10;&#10;## Remediation&#10;..."></textarea>
+        </label>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close-modal="runbook-modal-backdrop" type="button">Отмена</button>
+          <button class="btn btn-primary" type="submit" id="btn-submit-runbook">Поставить в очередь ARQ</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

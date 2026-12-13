@@ -4,15 +4,18 @@ import traceback
 import uuid
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from pathlib import Path
 
 from arq import create_pool
 from arq.connections import RedisSettings
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 
 from app.api.chaos import router as chaos_router
 from app.api.documents import router as documents_router
+from app.api.incidents import router as incidents_router
 from app.api.webhooks import router as webhooks_router
 from app.config import settings
 from app.database import async_session_maker, engine
@@ -53,15 +56,20 @@ async def lifespan(app: FastAPI):
     logger.info("Database engine and Redis pool disposed")
 
 
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
 app = FastAPI(
     title=settings.APP_NAME,
     debug=settings.DEBUG,
     lifespan=lifespan,
 )
 app.include_router(documents_router)
+app.include_router(incidents_router)
 app.include_router(webhooks_router)
 if settings.ENABLE_CHAOS:
     app.include_router(chaos_router)
+
+app.mount("/static", StaticFiles(directory=str(WEB_DIR), check_dir=False), name="static")
 
 
 @app.middleware("http")
@@ -116,6 +124,22 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
         content={"detail": "Internal server error", "request_id": req_id},
         headers={"X-Request-ID": req_id},
     )
+
+
+@app.get("/", include_in_schema=False)
+async def console_index() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/api/v1/system/status")
+async def system_status() -> dict[str, object]:
+    return {
+        "app_name": settings.APP_NAME,
+        "chaos_enabled": settings.ENABLE_CHAOS,
+        "telegram_configured": bool(settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_CHAT_ID),
+        "gemini_configured": bool(settings.GEMINI_API_KEY),
+        "gemini_model": settings.GEMINI_MODEL,
+    }
 
 
 @app.get("/health")

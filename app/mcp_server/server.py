@@ -29,6 +29,10 @@ _DEPLOYMENT_HISTORY: dict[str, list[str]] = {
     "auth-service": [
         "2026-11-25 02:05 UTC | v3.4.0 | feat(rate-limit): tighten Gemini fallback quotas",
     ],
+    "orders-service": [
+        "2026-11-25 02:22 UTC | v4.2.1 | perf(inventory): parallelize multi-SKU stock reservation batch",
+        "2026-11-24 19:15 UTC | v4.2.0 | feat(inventory): add pessimistic SELECT FOR UPDATE row locking",
+    ],
 }
 
 @mcp.tool()
@@ -51,7 +55,7 @@ async def get_logs_by_request_id(request_id: str) -> str:
         return f"No logs found for request_id='{clean_id}'."
 
     lines = [
-        f"[{log.created_at:%Y-%m-%d %H:%M:%S}] {log.level} {log.service_name}: {log.message}"
+        f"[{log.created_at:%Y-%m-%d %H:%M:%S} UTC] {log.level} {log.service_name}: {log.message}"
         for log in logs
     ]
     return "\n".join(lines)

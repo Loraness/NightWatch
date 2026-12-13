@@ -150,4 +150,4 @@ async def test_bot_close_incident_updates_status_and_keyboard(
     assert sample_incident.status == "CLOSED"
     fake_session.commit.assert_awaited_once()
     fake_msg.edit_text.assert_awaited_once()
-    fake_cb.answer.assert_awaited_once_with("Incident closed!")
+    fake_cb.answer.assert_awaited_once_with("Инцидент закрыт!")
