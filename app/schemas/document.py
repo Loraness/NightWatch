@@ -25,3 +25,12 @@ class DocumentStatusResponse(BaseModel):
     source_type: str
     status: str
     created_at: datetime
+
+
+class DocumentListItemResponse(BaseModel):
+    id: uuid.UUID
+    title: str
+    source_type: str
+    status: str
+    chunk_count: int
+    created_at: datetime

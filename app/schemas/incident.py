@@ -26,7 +26,75 @@ class IncidentStatusResponse(BaseModel):
     id: uuid.UUID
     fingerprint: str
     service_name: str
+    request_id: str | None = None
     exception_type: str
+    error_message: str
     status: str
     ai_report: dict | None
     created_at: datetime
+
+
+class ServiceLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    request_id: str
+    service_name: str
+    level: str
+    message: str
+    created_at: datetime
+
+
+class IncidentDetailResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    fingerprint: str
+    service_name: str
+    request_id: str | None
+    exception_type: str
+    error_message: str
+    traceback_text: str
+    status: str
+    ai_report: dict | None
+    created_at: datetime
+    logs: list[ServiceLogResponse] = Field(default_factory=list)
+
+
+class IncidentListCounts(BaseModel):
+    open: int
+    queued: int
+    investigating: int
+    resolved: int
+    closed: int
+    failed: int
+    total: int
+
+
+class IncidentListResponse(BaseModel):
+    items: list[IncidentStatusResponse]
+    counts: IncidentListCounts
+
+
+class ChaosScenarioInfo(BaseModel):
+    key: str
+    title: str
+    short_description: str
+    category: str
+    service_name: str
+    exception_type: str
+
+
+class ChaosStormResponse(BaseModel):
+    scenario: str
+    service_name: str
+    total_sent: int
+    queued: int
+    deduplicated: int
+    incident_id: uuid.UUID | None = None
+    fingerprint: str
+    elapsed_ms: float
+
+
+class DedupResetResponse(BaseModel):
+    cleared: int

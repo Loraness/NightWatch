@@ -1,13 +1,21 @@
+import time
+import uuid
 from dataclasses import dataclass
 
 from arq.connections import ArqRedis
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.webhooks import get_arq_pool, ingest_incident_alert
 from app.database import get_db
 from app.models import ServiceLog
-from app.schemas.incident import IncidentWebhookPayload, IncidentWebhookResponse
+from app.schemas.incident import (
+    ChaosScenarioInfo,
+    ChaosStormResponse,
+    DedupResetResponse,
+    IncidentWebhookPayload,
+    IncidentWebhookResponse,
+)
 
 router = APIRouter(prefix="/chaos", tags=["chaos"])
 
@@ -134,6 +142,101 @@ async def trigger_chaos_scenario(
         traceback_text=scenario.traceback_text,
     )
     return await ingest_incident_alert(payload=payload, session=session, redis=redis)
+
+
+@router.get("/scenarios", response_model=list[ChaosScenarioInfo])
+async def list_chaos_scenarios() -> list[ChaosScenarioInfo]:
+    return [
+        ChaosScenarioInfo(
+            key=key,
+            title=scenario.title,
+            short_description=scenario.short_description,
+            category=scenario.category,
+            service_name=scenario.service_name,
+            exception_type=scenario.exception_type,
+        )
+        for key, scenario in CHAOS_SCENARIOS.items()
+    ]
+
+
+@router.post("/storm/{scenario_key}", response_model=ChaosStormResponse)
+async def chaos_storm(
+    scenario_key: str,
+    count: int = Query(default=20, ge=1, le=50),
+    session: AsyncSession = Depends(get_db),
+    redis: ArqRedis = Depends(get_arq_pool),
+) -> ChaosStormResponse:
+    scenario = CHAOS_SCENARIOS.get(scenario_key)
+    if scenario is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown chaos scenario")
+
+    started_at = time.perf_counter()
+    storm_id = uuid.uuid4().hex[:8]
+    request_ids = [f"storm-{storm_id}-{idx:02d}" for idx in range(1, count + 1)]
+
+    # Persist correlated service logs before dispatching alerts so error stats reflect the full storm.
+    log_rows: list[ServiceLog] = []
+    for idx, req_id in enumerate(request_ids):
+        if idx == 0:
+            entries = scenario.log_entries
+        else:
+            entries = (("ERROR", f"Storm event #{idx + 1}: {scenario.error_message}"),)
+        for level, message in entries:
+            log_rows.append(
+                ServiceLog(
+                    request_id=req_id,
+                    service_name=scenario.service_name,
+                    level=level,
+                    message=message,
+                )
+            )
+    session.add_all(log_rows)
+    await session.commit()
+
+    queued = 0
+    deduplicated = 0
+    first_incident_id: uuid.UUID | None = None
+    fingerprint = ""
+
+    for req_id in request_ids:
+        payload = IncidentWebhookPayload(
+            service_name=scenario.service_name,
+            request_id=req_id,
+            exception_type=scenario.exception_type,
+            error_message=scenario.error_message,
+            traceback_text=scenario.traceback_text,
+        )
+        res = await ingest_incident_alert(payload=payload, session=session, redis=redis)
+        fingerprint = res.fingerprint
+        if res.status == "queued":
+            queued += 1
+            if first_incident_id is None:
+                first_incident_id = res.incident_id
+        else:
+            deduplicated += 1
+
+    elapsed_ms = round((time.perf_counter() - started_at) * 1000.0, 2)
+    return ChaosStormResponse(
+        scenario=scenario_key,
+        service_name=scenario.service_name,
+        total_sent=count,
+        queued=queued,
+        deduplicated=deduplicated,
+        incident_id=first_incident_id,
+        fingerprint=fingerprint,
+        elapsed_ms=elapsed_ms,
+    )
+
+
+@router.post("/reset-dedup", response_model=DedupResetResponse)
+async def reset_chaos_dedup(
+    redis: ArqRedis = Depends(get_arq_pool),
+) -> DedupResetResponse:
+    keys = [key async for key in redis.scan_iter(match="dedup:incident:*")]
+    cleared = 0
+    if keys:
+        cleared = int(await redis.delete(*keys))
+    return DedupResetResponse(cleared=cleared)
 
 
 @router.post(

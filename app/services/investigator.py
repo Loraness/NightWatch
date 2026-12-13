@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Literal
 
@@ -119,17 +120,29 @@ def _build_initial_prompt(
     )
 
 
-async def investigate_incident(
+async def investigate_incident_with_trace(
     session: AsyncSession,
     incident: Incident,
     llm_client: GeminiClient,
     embedder: EmbeddingService,
     reranker: RerankerService,
     max_iterations: int = 3,
-) -> RootCauseReport:
+) -> tuple[RootCauseReport, dict[str, Any]]:
+    started_at = time.perf_counter()
     runbook_chunks = await _retrieve_runbook_context(session, incident, embedder, reranker)
     prompt = _build_initial_prompt(incident, runbook_chunks)
     gemini_tools = await _load_gemini_tools()
+
+    rag_trace = [
+        {
+            "chunk_id": str(chunk.chunk_id),
+            "section_header": chunk.section_header or "General",
+            "score": round(float(chunk.score), 4),
+            "preview": chunk.content[:320],
+        }
+        for chunk in runbook_chunks
+    ]
+    mcp_trace: list[dict[str, Any]] = []
 
     contents: list[types.Content] = [
         types.Content(role="user", parts=[types.Part.from_text(text=prompt)])
@@ -145,10 +158,12 @@ async def investigate_incident(
         response_schema=RootCauseReport,
     )
 
-    for _step in range(max_iterations):
+    iterations_used = 0
+    for step in range(1, max_iterations + 1):
         response = await llm_client.generate_content(contents=contents, config=tool_config)
         if not response.function_calls:
             break
+        iterations_used = step
         if response.candidates and response.candidates[0].content:
             contents.append(response.candidates[0].content)
 
@@ -157,6 +172,14 @@ async def investigate_incident(
             tool_name = call.name or ""
             tool_args = dict(call.args or {})
             result_text = await _execute_tool_call(tool_name, tool_args)
+            mcp_trace.append(
+                {
+                    "step": step,
+                    "tool": tool_name,
+                    "args": tool_args,
+                    "result": result_text[:800],
+                }
+            )
             tool_parts.append(
                 types.Part.from_function_response(
                     name=tool_name,
@@ -177,4 +200,31 @@ async def investigate_incident(
     )
 
     final_response = await llm_client.generate_content(contents=contents, config=final_config)
-    return RootCauseReport.model_validate_json(final_response.text or "{}")
+    report = RootCauseReport.model_validate_json(final_response.text or "{}")
+    duration_ms = round((time.perf_counter() - started_at) * 1000.0, 1)
+    trace: dict[str, Any] = {
+        "duration_ms": duration_ms,
+        "iterations": iterations_used,
+        "rag_chunks": rag_trace,
+        "mcp_calls": mcp_trace,
+    }
+    return report, trace
+
+
+async def investigate_incident(
+    session: AsyncSession,
+    incident: Incident,
+    llm_client: GeminiClient,
+    embedder: EmbeddingService,
+    reranker: RerankerService,
+    max_iterations: int = 3,
+) -> RootCauseReport:
+    report, _ = await investigate_incident_with_trace(
+        session=session,
+        incident=incident,
+        llm_client=llm_client,
+        embedder=embedder,
+        reranker=reranker,
+        max_iterations=max_iterations,
+    )
+    return report
