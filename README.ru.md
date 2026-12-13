@@ -11,14 +11,27 @@
 [![Redis](https://img.shields.io/badge/Redis-ARQ-DC382D.svg?logo=redis&logoColor=white)](https://redis.io)
 [![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64.svg?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 
-Асинхронный бэкенд для разбора инцидентов: индексирует инструкции (runbooks), отсекает повторяющиеся ошибки в Redis, проводит расследование в фоновом воркере ARQ и отправляет отчёт о причине сбоя в Telegram.
+Асинхронный бэкенд для разбора инцидентов со встроенной веб-консолью и Telegram-ботом. Индексирует runbook-инструкции и постмортемы, отсекает штормы повторяющихся ошибок в Redis, расследует сбои в фоновом воркере ARQ и сохраняет готовые отчёты обратно в базу знаний.
+
+---
+
+## Скриншоты
+
+#### Веб-консоль: симулятор сбоев, шторм ×20 и очередь инцидентов
+![Веб-консоль](docs/console.png)
+
+#### Карточка расследования: причина сбоя, источник из БЗ и логи
+![Разбор инцидента](docs/investigation.png)
+
+#### Telegram-бот: карточка инцидента и запрос логов по кнопке
+![Telegram-бот](docs/telegram.png)
 
 ---
 
 ## Архитектура
 
 ```text
-POST /webhooks/incident (или /chaos/*)
+Веб-консоль / Webhook / /chaos/*
    │
    ▼
 FastAPI ──► Redis (дедуп 5 мин) ──► PostgreSQL + Очередь ARQ
@@ -32,17 +45,17 @@ FastAPI ──► Redis (дедуп 5 мин) ──► PostgreSQL + Очере�
                        └───────────────────────┴───────────────────────┘
                                                │
                                                ▼
-                                         Telegram-бот
+                             Веб-консоль ◄── PostgreSQL ──► Telegram-бот
 ```
 
 ### Как это устроено
 
 - **Защита от дублей ошибок:** если один и тот же сбой приходит повторно в течение 5 минут, дубликат отсекается в Redis (`SET NX EX`) ещё до записи в БД и постановки в очередь.
 - **Фоновая обработка (`202 Accepted`):** API сразу отдаёт `202 Accepted`, а нарезка документации, генерация эмбеддингов и расследование сбоя выполняются в фоне через ARQ-воркер.
-- **Локальный поиск без затрат на API:** тексты инструкций кодируются на CPU через `sentence-transformers`, объединяются с полнотекстовым поиском PostgreSQL (RRF) и пересортируются Cross-Encoder-моделью.
-- **Безопасная диагностика через MCP:** вместо прямого SQL у модели есть только три read-only инструмента (логи по `request_id`, статистика ошибок, последние деплои) и жёсткий лимит в 3 шага.
+- **Локальный поиск без затрат на API:** тексты инструкций кодируются на CPU через `sentence-transformers`, объединяются с полнотекстовым поиском PostgreSQL (RRF) и пересортируются Cross-Encoder-моделью (`MIN_RERANK_SCORE = 0.0`).
+- **Безопасная диагностика через MCP:** вместо прямого SQL у модели есть только три read-only инструмента (логи по `request_id`, статистика ошибок, последние деплои) и жёсткий лимит в 3 шага с сохранением трассировки для интерфейса.
 - **Контроль лимитов Gemini:** запросы к API ограничиваются до `15 RPM`. Временные сбои (`429/502/503/504`) повторяются с возрастающей задержкой, а ошибки вроде `400/401/403` падают сразу.
-- **Уведомления в Telegram:** дежурный получает карточку инцидента с кнопками: посмотреть логи по `request_id`, запустить тестовый сбой или закрыть инцидент.
+- **Веб-консоль и Telegram:** можно запустить 6 встроенных сценариев сбоя (включая шторм `×20`), посмотреть диагноз, X-Ray-трассировку ИИ и логи в браузере, получить пуш-карточку в Telegram и в один клик создать новый постмортем в базе знаний.
 
 ---
 
@@ -84,19 +97,25 @@ FastAPI ──► Redis (дедуп 5 мин) ──► PostgreSQL + Очере�
 │   ├── versions/
 │   └── env.py
 ├── app/
-│   ├── api/            # эндпоинты documents, webhooks, chaos
-│   ├── bot/            # Telegram-бот на aiogram v3
+│   ├── api/            # эндпоинты documents, incidents, webhooks, chaos
+│   ├── bot/            # Telegram-бот (хэндлеры, форматтеры, пуш-уведомления)
 │   ├── mcp_server/     # MCPServer с диагностическими тулами и ресурсами
 │   ├── models/         # модели SQLAlchemy 2.0 (Document, DocumentChunk, Incident, ServiceLog)
 │   ├── schemas/        # Pydantic v2 схемы
 │   ├── services/       # chunker, embeddings, search, llm_client, investigator
+│   ├── web/            # статическая веб-консоль на /
 │   ├── worker/         # ARQ WorkerSettings и фоновые задачи
 │   ├── config.py
 │   ├── database.py
 │   └── main.py
-├── scripts/            # benchmark_search.py, evaluate_rag.py, benchmark_bulk.py
-├── tests/              # оффлайн-тесты (pytest-asyncio + AsyncMock + откат транзакций)
+├── data/
+│   ├── postmortems/    # стартовые постмортемы в Markdown
+│   └── runbooks/       # стартовые инструкции (runbooks) в Markdown
+├── docs/               # скриншоты для README
+├── scripts/            # seed_runbooks.py, start_demo.ps1, benchmark_*.py, evaluate_rag.py
+├── tests/              # оффлайн-тесты (19 тестов, AsyncMock + откат транзакций)
 ├── docker-compose.yml
+├── Dockerfile
 └── pyproject.toml
 ```
 
@@ -109,81 +128,70 @@ FastAPI ──► Redis (дедуп 5 мин) ──► PostgreSQL + Очере�
 - Python `3.11+`
 - Docker и Docker Compose
 
-### 1. Поднять PostgreSQL (`pgvector`) и Redis
-
-```bash
-docker compose up -d
-```
-
-### 2. Настроить окружение и установить зависимости
+### Вариант А: весь стек в Docker
 
 ```bash
 cp .env.example .env
+# Укажите GEMINI_API_KEY (и при необходимости TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) в .env
+docker compose --profile full up -d --build
 ```
 
-Значения `POSTGRES_*` и `REDIS_URL` по умолчанию в `.env.example` уже совпадают с `docker-compose.yml`. Для живых расследований LLM укажите `GEMINI_API_KEY`, а для запуска бота — `TELEGRAM_BOT_TOKEN` и `TELEGRAM_CHAT_ID`.
+Команда поднимает PostgreSQL (`pgvector`), Redis, применяет `alembic upgrade head`, загружает базу знаний из `data/` и запускает `api`, `worker` и `bot`. Веб-консоль откроется на `http://localhost:8000` (Swagger UI — `http://localhost:8000/docs`).
 
-**Windows (PowerShell):**
-```powershell
-python -m venv .venv
-.\.venv\Scripts\pip install -e ".[dev]"
-```
+### Вариант Б: локальный запуск (БД и Redis в Docker)
 
-**Linux / macOS:**
-```bash
-python -m venv .venv
-./.venv/bin/pip install -e ".[dev]"
-```
+1. Поднять PostgreSQL и Redis:
+   ```bash
+   docker compose up -d
+   ```
 
-### 3. Применить миграции
+2. Настроить `.env` и установить зависимости:
+   ```bash
+   cp .env.example .env
+   ```
 
-```bash
-alembic upgrade head
-```
+   **Windows (PowerShell):**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\pip install -e ".[dev]"
+   ```
 
-### 4. Запустить сервисы
+   **Linux / macOS:**
+   ```bash
+   python -m venv .venv
+   ./.venv/bin/pip install -e ".[dev]"
+   ```
 
-Запустите процессы в отдельных терминалах (с активированным `.venv`):
+3. На Windows можно накатить миграции, загрузить `data/` и запустить API + ARQ-воркер (+ Telegram-бота при наличии токена) одним скриптом:
+   ```powershell
+   .\scripts\start_demo.ps1
+   ```
 
-```bash
-# FastAPI сервер (Swagger UI: http://localhost:8000/docs)
-uvicorn app.main:app --reload
+   Или выполнить каждый шаг вручную (с активированным `.venv`):
+   ```bash
+   alembic upgrade head
+   python -m scripts.seed_runbooks
 
-# Фоновый воркер ARQ
-arq app.worker.tasks.WorkerSettings
-
-# Опционально: Telegram-бот (нужен TELEGRAM_BOT_TOKEN)
-python -m app.bot.main
-
-# Опционально: отдельный MCP-сервер (транспорт stdio)
-python -m app.mcp_server.server
-```
+   # В отдельных терминалах:
+   uvicorn app.main:app --reload
+   arq app.worker.tasks.WorkerSettings
+   python -m app.bot.main  # опционально
+   ```
 
 ---
 
-## Эндпоинты и демо-стенд
+## API и демо
 
-При `ENABLE_CHAOS=True` (включено по умолчанию в `.env.example`) эндпоинты `/chaos/*` записывают реалистичные логи `ServiceLog` со сквозным `X-Request-ID` и прогоняют инцидент через дедупликацию в Redis и воркер ARQ:
+Интерактивная документация OpenAPI доступна на `http://localhost:8000/docs`, а веб-консоль — на `http://localhost:8000`. Основные эндпоинты:
 
-| Метод | Эндпоинт | Назначение |
-| :--- | :--- | :--- |
-| `POST` | `/api/v1/documents` | Загрузка runbook/postmortem (`202 Accepted`, нарезка и эмбеддинги в ARQ) |
-| `GET` | `/api/v1/documents/{id}/status` | Статус индексации документа (`PENDING` / `PROCESSING` / `READY` / `FAILED`) |
-| `POST` | `/api/v1/webhooks/incident` | Вебхук инцидента (`202 Accepted`, дедупликация на `300s`) |
-| `POST` | `/chaos/db-pool-exhaustion` | Симуляция исчерпания пула соединений SQLAlchemy `QueuePool` |
-| `POST` | `/chaos/external-api-429` | Симуляция ошибки внешнего API `429 RESOURCE_EXHAUSTED` |
-| `POST` | `/chaos/redis-oom` | Симуляция переполнения памяти Redis (`maxmemory` OOM) |
-
-Пример запуска:
+- `POST /api/v1/webhooks/incident` — отправка алерта об инциденте (`202 Accepted`, дедупликация 5 мин)
+- `POST /api/v1/documents` — загрузка и индексация runbook/postmortem в базу знаний
+- `GET /api/v1/incidents/{id}` — отчёт о первопричине, трассировка ИИ и связанные логи
+- `POST /api/v1/incidents/{id}/postmortem` — сохранить разобранный инцидент в базу знаний как постмортем
+- `POST /chaos/storm/{scenario_key}?count=20` — тест шторма из 20 одинаковых сбоев (`ENABLE_CHAOS=True`)
 
 ```bash
-# 1. Загрузить инструкцию (runbook)
-curl -X POST http://localhost:8000/api/v1/documents \
-  -H "Content-Type: application/json" \
-  -d '{"title": "DB Pool Runbook", "source_type": "runbook", "raw_content": "## QueuePool Exhaustion\nAlways use async with async_session_maker()."}'
-
-# 2. Запустить демо-сбой
-curl -X POST http://localhost:8000/chaos/db-pool-exhaustion
+curl -X POST "http://localhost:8000/chaos/storm/db-pool-exhaustion?count=20"
 ```
 
 ---
@@ -191,7 +199,7 @@ curl -X POST http://localhost:8000/chaos/db-pool-exhaustion
 ## Тесты, линтер и бенчмарки
 
 ```bash
-# Оффлайн-тесты (без Docker, интернета и квоты Gemini)
+# Оффлайн-тесты (19 тестов, без Docker, интернета и квоты Gemini)
 pytest -v
 
 # Линтер

@@ -11,14 +11,27 @@
 [![Redis](https://img.shields.io/badge/Redis-ARQ-DC382D.svg?logo=redis&logoColor=white)](https://redis.io)
 [![Ruff](https://img.shields.io/badge/Linter-Ruff-D7FF64.svg?logo=ruff&logoColor=black)](https://docs.astral.sh/ruff/)
 
-Async incident triage backend that ingests operational runbooks, filters duplicate error bursts in Redis, investigates failures in background ARQ workers, and sends root-cause reports to Telegram.
+Async incident triage backend with a built-in web console and Telegram bot. It indexes runbooks and postmortems, drops duplicate alert bursts in Redis, investigates failures in background ARQ workers, and turns resolved incidents into searchable postmortems.
+
+---
+
+## Screenshots
+
+#### Web Console — Fault Simulator, 20x Alert Storm & Incident Queue
+![Web Console](docs/console.png)
+
+#### Root-Cause Diagnosis, Runbook Citation & Correlated Logs
+![Incident Diagnosis](docs/investigation.png)
+
+#### Telegram On-Call Alert & Inline Log Lookup
+![Telegram Bot](docs/telegram.png)
 
 ---
 
 ## Architecture
 
 ```text
-POST /webhooks/incident (or /chaos/*)
+Web Console / Webhook / /chaos/*
    │
    ▼
 FastAPI ──► Redis (5m dedup) ──► PostgreSQL + ARQ Queue
@@ -32,17 +45,17 @@ FastAPI ──► Redis (5m dedup) ──► PostgreSQL + ARQ Queue
                       └─────────────────────┴─────────────────────┘
                                             │
                                             ▼
-                                      Telegram Bot
+                           Web Console ◄── PostgreSQL ──► Telegram Bot
 ```
 
 ### How It Works
 
 - **Duplicate alert filtering:** Repeated occurrences of the same error within 5 minutes are skipped via an atomic Redis check (`SET NX EX`), preventing alert storms from flooding the database and LLM queue.
 - **Background processing (`202 Accepted`):** Incoming webhooks and runbooks return `202 Accepted` immediately; chunking, embedding, and investigation run asynchronously in ARQ workers.
-- **Local Hybrid RAG (zero embedding cost):** Runbooks are embedded on CPU using `sentence-transformers`, combined with PostgreSQL full-text search (RRF), and reranked with a Cross-Encoder.
-- **Read-only MCP diagnostics:** Instead of giving the LLM raw SQL access, the agent calls three bounded MCP tools (request logs, service error counts, recent deploys) within a 3-iteration limit.
+- **Local Hybrid RAG (zero embedding cost):** Runbooks are embedded on CPU using `sentence-transformers`, combined with PostgreSQL full-text search (RRF), and reranked with a Cross-Encoder (`MIN_RERANK_SCORE = 0.0`).
+- **Read-only MCP diagnostics:** Instead of giving the LLM raw SQL access, the agent calls three bounded MCP tools (request logs, service error counts, recent deploys) within a 3-iteration limit, recording an execution trace for the UI.
 - **Rate-limited Gemini client:** Outgoing API calls stay within `15 RPM` using a sliding-window limiter. Temporary `429/502/503/504` failures retry with exponential backoff and jitter; `400/401/403` errors fail immediately.
-- **Telegram notifications:** On-call alerts include inline buttons to fetch logs by `request_id`, trigger a test failure, or close the incident.
+- **Web console & Telegram loop:** Incidents can be triggered via 6 built-in chaos scenarios (including a `20x` storm test), inspected in the browser with AI trace and logs, pushed to Telegram with inline buttons, and converted into a new KB postmortem in one click.
 
 ---
 
@@ -84,19 +97,25 @@ Measured locally against PostgreSQL 16 (`pgvector/pgvector:pg16`) in Docker Comp
 │   ├── versions/
 │   └── env.py
 ├── app/
-│   ├── api/            # documents, webhooks, chaos endpoints
-│   ├── bot/            # aiogram v3 handlers and formatters
+│   ├── api/            # documents, incidents, webhooks, chaos endpoints
+│   ├── bot/            # aiogram v3 handlers, formatters, and push notifier
 │   ├── mcp_server/     # MCPServer diagnostic tools & resources
 │   ├── models/         # SQLAlchemy 2.0 models (Document, DocumentChunk, Incident, ServiceLog)
 │   ├── schemas/        # Pydantic v2 contracts
 │   ├── services/       # chunker, embeddings, search, llm_client, investigator
+│   ├── web/            # static web console served at /
 │   ├── worker/         # ARQ WorkerSettings and background tasks
 │   ├── config.py
 │   ├── database.py
 │   └── main.py
-├── scripts/            # benchmark_search.py, evaluate_rag.py, benchmark_bulk.py
-├── tests/              # offline pytest suite (AsyncMock + transaction isolation)
+├── data/
+│   ├── postmortems/    # seed postmortem Markdown files
+│   └── runbooks/       # seed runbook Markdown files
+├── docs/               # README screenshots
+├── scripts/            # seed_runbooks.py, start_demo.ps1, benchmark_*.py, evaluate_rag.py
+├── tests/              # offline pytest suite (19 tests, AsyncMock + transaction isolation)
 ├── docker-compose.yml
+├── Dockerfile
 └── pyproject.toml
 ```
 
@@ -109,81 +128,70 @@ Measured locally against PostgreSQL 16 (`pgvector/pgvector:pg16`) in Docker Comp
 - Python `3.11+`
 - Docker & Docker Compose
 
-### 1. Start PostgreSQL (`pgvector`) and Redis
-
-```bash
-docker compose up -d
-```
-
-### 2. Configure environment and install dependencies
+### Option A: Full Stack in Docker
 
 ```bash
 cp .env.example .env
+# Set GEMINI_API_KEY (and optionally TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) in .env
+docker compose --profile full up -d --build
 ```
 
-Default `POSTGRES_*` and `REDIS_URL` values in `.env.example` match `docker-compose.yml`. Set `GEMINI_API_KEY` for live LLM investigations and `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` if running the bot.
+This starts PostgreSQL (`pgvector`), Redis, runs `alembic upgrade head`, seeds `data/`, and launches `api`, `worker`, and `bot`. Open the Web Console at `http://localhost:8000` (Swagger UI at `http://localhost:8000/docs`).
 
-**Windows (PowerShell):**
-```powershell
-python -m venv .venv
-.\.venv\Scripts\pip install -e ".[dev]"
-```
+### Option B: Local Development (DB & Redis in Docker)
 
-**Linux / macOS:**
-```bash
-python -m venv .venv
-./.venv/bin/pip install -e ".[dev]"
-```
+1. Start PostgreSQL and Redis:
+   ```bash
+   docker compose up -d
+   ```
 
-### 3. Apply database migrations
+2. Configure `.env` and install dependencies:
+   ```bash
+   cp .env.example .env
+   ```
 
-```bash
-alembic upgrade head
-```
+   **Windows (PowerShell):**
+   ```powershell
+   python -m venv .venv
+   .\.venv\Scripts\pip install -e ".[dev]"
+   ```
 
-### 4. Run services
+   **Linux / macOS:**
+   ```bash
+   python -m venv .venv
+   ./.venv/bin/pip install -e ".[dev]"
+   ```
 
-Run each process in its own terminal (with `.venv` activated):
+3. On Windows, you can run migrations, seed `data/`, and launch API + ARQ worker (+ Telegram bot if `TELEGRAM_BOT_TOKEN` is set) with one script:
+   ```powershell
+   .\scripts\start_demo.ps1
+   ```
 
-```bash
-# FastAPI server (Swagger UI: http://localhost:8000/docs)
-uvicorn app.main:app --reload
+   Or start each step manually (with `.venv` activated):
+   ```bash
+   alembic upgrade head
+   python -m scripts.seed_runbooks
 
-# ARQ background worker
-arq app.worker.tasks.WorkerSettings
-
-# Optional: Telegram bot (requires TELEGRAM_BOT_TOKEN)
-python -m app.bot.main
-
-# Optional: standalone MCP server (stdio transport)
-python -m app.mcp_server.server
-```
+   # Separate terminals:
+   uvicorn app.main:app --reload
+   arq app.worker.tasks.WorkerSettings
+   python -m app.bot.main  # optional
+   ```
 
 ---
 
-## API & Demo Endpoints
+## API & Demo
 
-When `ENABLE_CHAOS=True` (default in `.env.example`), `/chaos/*` endpoints write realistic `ServiceLog` entries with a shared `X-Request-ID` and push the incident through Redis deduplication and ARQ:
+Interactive OpenAPI docs are available at `http://localhost:8000/docs` (and the Web Console at `http://localhost:8000`). Key endpoints:
 
-| Method | Endpoint | Purpose |
-| :--- | :--- | :--- |
-| `POST` | `/api/v1/documents` | Ingest a runbook/postmortem (`202 Accepted`, chunks + embeds in ARQ) |
-| `GET` | `/api/v1/documents/{id}/status` | Poll document indexing status (`PENDING` / `PROCESSING` / `READY` / `FAILED`) |
-| `POST` | `/api/v1/webhooks/incident` | Submit an incident alert (`202 Accepted`, deduplicated for `300s`) |
-| `POST` | `/chaos/db-pool-exhaustion` | Simulate SQLAlchemy `QueuePool` exhaustion |
-| `POST` | `/chaos/external-api-429` | Simulate upstream `429 RESOURCE_EXHAUSTED` failure |
-| `POST` | `/chaos/redis-oom` | Simulate Redis `maxmemory` OOM error |
-
-Example flow:
+- `POST /api/v1/webhooks/incident` — submit an incident alert (`202 Accepted`, 5-minute Redis dedup)
+- `POST /api/v1/documents` — upload and index a Markdown runbook/postmortem
+- `GET /api/v1/incidents/{id}` — fetch root-cause report, AI trace, and correlated logs
+- `POST /api/v1/incidents/{id}/postmortem` — save a resolved report back into the knowledge base
+- `POST /chaos/storm/{scenario_key}?count=20` — trigger a 20x alert burst (`ENABLE_CHAOS=True`)
 
 ```bash
-# 1. Index a runbook
-curl -X POST http://localhost:8000/api/v1/documents \
-  -H "Content-Type: application/json" \
-  -d '{"title": "DB Pool Runbook", "source_type": "runbook", "raw_content": "## QueuePool Exhaustion\nAlways use async with async_session_maker()."}'
-
-# 2. Trigger a chaos scenario
-curl -X POST http://localhost:8000/chaos/db-pool-exhaustion
+curl -X POST "http://localhost:8000/chaos/storm/db-pool-exhaustion?count=20"
 ```
 
 ---
@@ -191,7 +199,7 @@ curl -X POST http://localhost:8000/chaos/db-pool-exhaustion
 ## Tests, Linting & Benchmarks
 
 ```bash
-# Offline test suite (no Docker, network, or Gemini quota needed)
+# Offline test suite (19 tests, no Docker, network, or Gemini quota needed)
 pytest -v
 
 # Linter
