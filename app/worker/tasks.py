@@ -6,6 +6,7 @@ from typing import Any, ClassVar
 from arq.connections import RedisSettings
 from sqlalchemy import text, update
 
+from app.bot.notifier import notify_incident_resolved
 from app.config import settings
 from app.database import async_session_maker, engine
 from app.models import Document, DocumentChunk, Incident
@@ -123,6 +124,7 @@ async def investigate_incident_task(ctx: dict, incident_id: str) -> str:
             incident.ai_report = report.model_dump(mode="json")
             incident.status = "RESOLVED"
             await session.commit()
+            await notify_incident_resolved(incident)
             return "resolved"
         except Exception:
             await session.rollback()

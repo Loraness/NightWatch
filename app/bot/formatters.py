@@ -6,6 +6,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from app.models import Incident
 
+MAX_TELEGRAM_MESSAGE_LEN = 4000
+
 
 def format_incident_card(incident: Incident) -> str:
     status_badge = {
@@ -29,11 +31,14 @@ def format_incident_card(incident: Incident) -> str:
         summary = html.escape(str(report.get("summary", "")))
         root_cause = html.escape(str(report.get("root_cause", "")))
         confidence = html.escape(str(report.get("confidence", "UNKNOWN")))
+        runbook_ref = report.get("runbook_reference")
         steps = report.get("remediation_steps") or []
 
         lines.append("")
         lines.append(f"<b>Summary ({confidence}):</b> {summary}")
         lines.append(f"<b>Root cause:</b> {root_cause}")
+        if runbook_ref:
+            lines.append(f"<b>Runbook:</b> <code>{html.escape(str(runbook_ref))}</code>")
         if steps:
             formatted_steps = "\n".join(
                 f"  {idx}. {html.escape(str(step))}"
@@ -44,7 +49,10 @@ def format_incident_card(incident: Incident) -> str:
         lines.append("")
         lines.append(f"<b>Message:</b> {html.escape(incident.error_message[:300])}")
 
-    return "\n".join(lines)
+    rendered = "\n".join(lines)
+    if len(rendered) > MAX_TELEGRAM_MESSAGE_LEN:
+        return rendered[: MAX_TELEGRAM_MESSAGE_LEN - 3] + "..."
+    return rendered
 
 
 def build_incident_keyboard(
@@ -52,12 +60,15 @@ def build_incident_keyboard(
     request_id: str | None = None,
     *,
     is_closed: bool = False,
-) -> InlineKeyboardMarkup:
+) -> InlineKeyboardMarkup | None:
     builder = InlineKeyboardBuilder()
     if request_id:
         builder.button(text="📋 Show logs", callback_data=f"logs:{incident_id}")
     if not is_closed:
         builder.button(text="✅ Close incident", callback_data=f"close:{incident_id}")
-    builder.button(text="💥 Trigger DB chaos", callback_data="chaos:db-pool-exhaustion")
-    builder.adjust(2, 1)
+
+    buttons = list(builder.buttons)
+    if not buttons:
+        return None
+    builder.adjust(2)
     return builder.as_markup()

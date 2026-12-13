@@ -29,6 +29,10 @@ _DEPLOYMENT_HISTORY: dict[str, list[str]] = {
     "auth-service": [
         "2026-11-25 02:05 UTC | v3.4.0 | feat(rate-limit): tighten Gemini fallback quotas",
     ],
+    "orders-service": [
+        "2026-11-25 02:22 UTC | v4.2.1 | perf(inventory): parallelize multi-SKU stock reservation batch",
+        "2026-11-24 19:15 UTC | v4.2.0 | feat(inventory): add pessimistic SELECT FOR UPDATE row locking",
+    ],
 }
 
 @mcp.tool()

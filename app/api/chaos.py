@@ -14,6 +14,9 @@ router = APIRouter(prefix="/chaos", tags=["chaos"])
 
 @dataclass(frozen=True)
 class ChaosScenario:
+    title: str
+    short_description: str
+    category: str
     service_name: str
     exception_type: str
     error_message: str
@@ -23,6 +26,9 @@ class ChaosScenario:
 
 CHAOS_SCENARIOS: dict[str, ChaosScenario] = {
     "db-pool-exhaustion": ChaosScenario(
+        title="DB Pool Exhaustion",
+        short_description="Exhausts SQLAlchemy QueuePool (10+20) during checkout burst and triggers TimeoutError.",
+        category="database",
         service_name="billing-api",
         exception_type="TimeoutError",
         error_message="QueuePool limit of size 10 overflow 20 reached, connection timed out, timeout 30.00",
@@ -41,6 +47,9 @@ CHAOS_SCENARIOS: dict[str, ChaosScenario] = {
         ),
     ),
     "external-api-429": ChaosScenario(
+        title="Upstream 429 Quota",
+        short_description="Simulates upstream Gemini RPM quota exhaustion with failed retry attempts.",
+        category="external-api",
         service_name="auth-service",
         exception_type="APIError",
         error_message="HTTP 429 RESOURCE_EXHAUSTED: Gemini upstream RPM quota exceeded",
@@ -57,6 +66,9 @@ CHAOS_SCENARIOS: dict[str, ChaosScenario] = {
         ),
     ),
     "redis-oom": ChaosScenario(
+        title="Redis OOM",
+        short_description="Simulates Redis maxmemory saturation caused by cache keys written without TTL.",
+        category="cache",
         service_name="payment-worker",
         exception_type="ResponseError",
         error_message="OOM command not allowed when used memory > 'maxmemory'",
@@ -72,6 +84,27 @@ CHAOS_SCENARIOS: dict[str, ChaosScenario] = {
             ("ERROR", "ResponseError: OOM command not allowed when used memory > 'maxmemory'"),
         ),
     ),
+    "pg-deadlock": ChaosScenario(
+        title="PostgreSQL Deadlock",
+        short_description="Simulates concurrent multi-SKU FOR UPDATE lock ordering deadlock (SQLSTATE 40P01).",
+        category="database",
+        service_name="orders-service",
+        exception_type="DBAPIError",
+        error_message="DeadlockDetectedError (SQLSTATE 40P01): deadlock detected while updating inventory_locks",
+        traceback_text=(
+            'Traceback (most recent call last):\n'
+            '  File "/app/orders/checkout.py", line 118, in confirm_order\n'
+            '    await reserve_stock(session, order.items)\n'
+            '  File "/app/orders/inventory.py", line 63, in reserve_stock\n'
+            '    await session.execute(stmt)\n'
+            'asyncpg.exceptions.DeadlockDetectedError: deadlock detected (SQLSTATE 40P01)'
+        ),
+        log_entries=(
+            ("INFO", "Reserving multi-SKU order batch for sku_ids=[88412, 88409]"),
+            ("WARNING", "Concurrent transaction blocked on SELECT ... FOR UPDATE for sku_id=88412"),
+            ("ERROR", "DBAPIError SQLSTATE 40P01: deadlock detected while updating inventory_locks"),
+        ),
+    ),
 }
 
 
@@ -82,7 +115,15 @@ async def trigger_chaos_scenario(
     redis: ArqRedis,
 ) -> IncidentWebhookResponse:
     scenario = CHAOS_SCENARIOS[scenario_key]
-    service_logs = [ServiceLog(request_id=request_id, service_name=scenario.service_name, level=level, message=message) for level, message in scenario.log_entries]
+    service_logs = [
+        ServiceLog(
+            request_id=request_id,
+            service_name=scenario.service_name,
+            level=level,
+            message=message,
+        )
+        for level, message in scenario.log_entries
+    ]
     session.add_all(service_logs)
     await session.commit()
     payload = IncidentWebhookPayload(
@@ -135,3 +176,17 @@ async def chaos_redis_oom(
 ) -> IncidentWebhookResponse:
     req_id = getattr(request.state, "request_id", "chaos-redis-oom")
     return await trigger_chaos_scenario("redis-oom", req_id, session, redis)
+
+
+@router.post(
+    "/pg-deadlock",
+    response_model=IncidentWebhookResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def chaos_pg_deadlock(
+    request: Request,
+    session: AsyncSession = Depends(get_db),
+    redis: ArqRedis = Depends(get_arq_pool),
+) -> IncidentWebhookResponse:
+    req_id = getattr(request.state, "request_id", "chaos-pg-deadlock")
+    return await trigger_chaos_scenario("pg-deadlock", req_id, session, redis)
