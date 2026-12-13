@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NightWatch - Incident Triage Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a href="/" class="brand" aria-label="NightWatch Home">
+          <span class="brand-mark" aria-hidden="true">NW</span>
+          <span class="brand-name">NightWatch</span>
+        </a>
+        <nav class="nav-tabs" aria-label="Primary">
+          <button class="nav-tab is-active" data-view="incidents" type="button">
+            Incidents
+            <span class="nav-badge" id="nav-open-count">0</span>
+          </button>
+          <button class="nav-tab" data-view="runbooks" type="button">
+            Runbooks
+            <span class="nav-badge" id="nav-runbook-count">0</span>
+          </button>
+          <button class="nav-tab" data-view="benchmarks" type="button">
+            Benchmarks
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right">
+        <div class="status-pill" id="pill-api" title="FastAPI service status">
+          <span class="dot dot-emerald"></span>
+          <span>API</span>
+        </div>
+        <div class="status-pill" id="pill-telegram" title="Telegram auto-push status">
+          <span class="dot dot-slate" id="dot-telegram"></span>
+          <span id="label-telegram">Telegram</span>
+        </div>
+        <button class="btn-subtle btn-live" id="btn-live-toggle" type="button" title="Toggle 2-second auto-refresh">
+          <span class="dot dot-emerald" id="dot-live"></span>
+          <span id="label-live">Live 2s</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main-shell">
+    <!-- VIEW 1: INCIDENTS WORKBENCH -->
+    <section class="view is-active" id="view-incidents">
+      <div class="workbench">
+        <!-- Left Column: Fault Simulator -->
+        <aside class="panel simulator-panel">
+          <div class="panel-head">
+            <div>
+              <h1 class="panel-title">Fault Simulator</h1>
+              <p class="panel-subtitle">Inject a real failure with correlated logs and watch the pipeline triage it.</p>
+            </div>
+          </div>
+
+          <div class="simulator-toolbar">
+            <button class="btn btn-secondary btn-sm" id="btn-open-custom-modal" type="button">
+              Custom alert
+            </button>
+            <button class="btn btn-ghost btn-sm" id="btn-reset-dedup" type="button" title="Clear 5-minute Redis deduplication keys">
+              Reset 5m dedup
+            </button>
+          </div>
+
+          <div class="scenario-list" id="scenario-list">
+            <div class="empty-inline">Loading scenarios...</div>
+          </div>
+
+          <div class="sim-feedback is-hidden" id="sim-feedback" role="status" aria-live="polite"></div>
+        </aside>
+
+        <!-- Right Column: Incident Queue -->
+        <section class="panel queue-panel">
+          <div class="queue-head">
+            <div class="queue-title-group">
+              <h2 class="panel-title">Incident Queue</h2>
+              <div class="summary-strip" id="queue-summary">
+                <span><strong id="cnt-open">0</strong> open</span>
+                <span class="sep">/</span>
+                <span><strong id="cnt-resolved">0</strong> resolved</span>
+                <span class="sep">/</span>
+                <span><strong id="cnt-closed">0</strong> closed</span>
+              </div>
+            </div>
+
+            <div class="segmented" role="tablist" aria-label="Filter incidents">
+              <button class="seg-btn is-active" data-filter="open" type="button">Active</button>
+              <button class="seg-btn" data-filter="closed" type="button">Closed</button>
+              <button class="seg-btn" data-filter="all" type="button">All</button>
+            </div>
+          </div>
+
+          <div class="incident-list" id="incident-list">
+            <div class="empty-state">
+              <p class="empty-title">Loading incidents...</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- VIEW 2: RUNBOOKS KNOWLEDGE BASE -->
+    <section class="view" id="view-runbooks">
+      <div class="section-head">
+        <div>
+          <h1 class="page-title">Knowledge Base</h1>
+          <p class="page-subtitle">Runbooks and postmortems indexed into pgvector (HNSW) and PostgreSQL full-text search.</p>
+        </div>
+        <button class="btn btn-primary" id="btn-open-runbook-modal" type="button">
+          Add runbook
+        </button>
+      </div>
+
+      <div class="panel table-panel">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Title</th>
+              <th>Type</th>
+              <th class="num">Chunks</th>
+              <th>Status</th>
+              <th class="num">Indexed</th>
+            </tr>
+          </thead>
+          <tbody id="runbook-table-body">
+            <tr>
+              <td colspan="5" class="table-empty">Loading runbooks...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- VIEW 3: BENCHMARKS -->
+    <section class="view" id="view-benchmarks">
+      <div class="section-head">
+        <div>
+          <h1 class="page-title">Measured System Benchmarks</h1>
+          <p class="page-subtitle">Reproducible timings from local PostgreSQL 16 + pgvector and the 25-case RAG evaluation suite.</p>
+        </div>
+      </div>
+
+      <div class="bench-grid">
+        <article class="panel bench-card">
+          <div class="bench-card-head">
+            <h2 class="bench-title">Vector Search (100,000 chunks, 384D)</h2>
+            <span class="bench-highlight">12.7x faster</span>
+          </div>
+          <p class="bench-desc">Query p95 latency comparing exact sequential scan against pgvector ANN indexes.</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-meta"><span>Exact Seq Scan</span><span class="mono">38.48 ms · 100% Recall@5</span></div>
+              <div class="bar-track"><div class="bar-fill bar-muted" style="width: 100%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>IVFFlat (lists=100, probes=10)</span><span class="mono">8.24 ms · 100% Recall@5</span></div>
+              <div class="bar-track"><div class="bar-fill bar-amber" style="width: 21.4%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>HNSW (m=16, ef_search=40)</span><span class="mono">3.02 ms · 90% Recall@5</span></div>
+              <div class="bar-track"><div class="bar-fill bar-emerald" style="width: 7.8%"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel bench-card">
+          <div class="bench-card-head">
+            <h2 class="bench-title">Hybrid RAG + Reranker (25 incidents)</h2>
+            <span class="bench-highlight">MRR 0.980</span>
+          </div>
+          <p class="bench-desc">Recall@3 progression from dense-only retrieval to RRF fusion + local Cross-Encoder reranking.</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-meta"><span>Vector Only (Bi-Encoder)</span><span class="mono">88.0% Recall@3 · 0.870 MRR</span></div>
+              <div class="bar-track"><div class="bar-fill bar-muted" style="width: 88%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Hybrid (pgvector + FTS RRF)</span><span class="mono">92.0% Recall@3 · 0.936 MRR</span></div>
+              <div class="bar-track"><div class="bar-fill bar-amber" style="width: 92%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Hybrid + Cross-Encoder Top-20→3</span><span class="mono">100.0% Recall@3 · 0.980 MRR</span></div>
+              <div class="bar-track"><div class="bar-fill bar-emerald" style="width: 100%"></div></div>
+            </div>
+          </div>
+        </article>
+
+        <article class="panel bench-card bench-card-wide">
+          <div class="bench-card-head">
+            <h2 class="bench-title">PostgreSQL Bulk Ingestion (50,000 ServiceLog rows)</h2>
+            <span class="bench-highlight">153.5x faster</span>
+          </div>
+          <p class="bench-desc">Row-by-row ORM inserts suffer 50,000 network round-trips; PostgreSQL binary COPY streams directly over STDIN.</p>
+          <div class="bar-list">
+            <div class="bar-row">
+              <div class="bar-meta"><span>Single ORM INSERT loop</span><span class="mono">72.36 s (1.0x)</span></div>
+              <div class="bar-track"><div class="bar-fill bar-crimson" style="width: 100%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>Batch Core INSERT (1,000 rows/batch)</span><span class="mono">1.59 s (45.6x)</span></div>
+              <div class="bar-track"><div class="bar-fill bar-amber" style="width: 6%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-meta"><span>asyncpg COPY protocol</span><span class="mono">0.47 s (153.5x)</span></div>
+              <div class="bar-track"><div class="bar-fill bar-emerald" style="width: 2%"></div></div>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <!-- SLIDE-OVER X-RAY DRAWER -->
+  <div class="drawer-backdrop is-hidden" id="drawer-backdrop">
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+      <div class="drawer-header">
+        <div class="drawer-header-top">
+          <div class="drawer-badges" id="drawer-badges"></div>
+          <div class="drawer-actions">
+            <button class="btn btn-secondary btn-sm is-hidden" id="btn-drawer-close-incident" type="button">
+              Close incident
+            </button>
+            <button class="btn-icon" id="btn-drawer-dismiss" type="button" aria-label="Close panel">
+              &times;
+            </button>
+          </div>
+        </div>
+        <h2 class="drawer-title" id="drawer-title">Incident Details</h2>
+        <div class="drawer-meta" id="drawer-meta"></div>
+      </div>
+
+      <div class="drawer-tabs" role="tablist">
+        <button class="drawer-tab is-active" data-drawer-tab="diagnosis" type="button">Diagnosis</button>
+        <button class="drawer-tab" data-drawer-tab="trace" type="button">AI Trace (X-Ray)</button>
+        <button class="drawer-tab" data-drawer-tab="logs" type="button">Logs &amp; Traceback</button>
+      </div>
+
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+  </div>
+
+  <!-- CUSTOM ALERT MODAL -->
+  <div class="modal-backdrop is-hidden" id="custom-modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="custom-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="custom-modal-title">Send Custom Incident Webhook</h2>
+        <button class="btn-icon" data-close-modal="custom-modal-backdrop" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="custom-alert-form" class="modal-form">
+        <div class="field-row">
+          <label class="field">
+            <span>Service name</span>
+            <input type="text" id="custom-service" required value="checkout-worker" placeholder="e.g. billing-api">
+          </label>
+          <label class="field">
+            <span>Exception type</span>
+            <input type="text" id="custom-exception" required value="TimeoutError" placeholder="e.g. TimeoutError">
+          </label>
+        </div>
+        <label class="field">
+          <span>Error message</span>
+          <input type="text" id="custom-message" required value="Event loop health check timed out during synchronous embedding call" placeholder="Short error description">
+        </label>
+        <label class="field">
+          <span>Traceback</span>
+          <textarea id="custom-traceback" rows="5" required>Traceback (most recent call last):
+  File "/app/worker/pipeline.py", line 74, in process_batch
+    vectors = model.encode(texts)
+TimeoutError: worker heartbeat missed for 30.0s</textarea>
+        </label>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close-modal="custom-modal-backdrop" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit" id="btn-submit-custom">Dispatch webhook</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ADD RUNBOOK MODAL -->
+  <div class="modal-backdrop is-hidden" id="runbook-modal-backdrop">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="runbook-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="runbook-modal-title">Index New Runbook</h2>
+        <button class="btn-icon" data-close-modal="runbook-modal-backdrop" type="button" aria-label="Close">&times;</button>
+      </div>
+      <form id="runbook-form" class="modal-form">
+        <div class="field-row">
+          <label class="field">
+            <span>Title</span>
+            <input type="text" id="rb-title" required placeholder="e.g. Kafka Consumer Lag Recovery">
+          </label>
+          <label class="field">
+            <span>Source type</span>
+            <select id="rb-type">
+              <option value="runbook">runbook</option>
+              <option value="postmortem">postmortem</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Markdown content</span>
+          <textarea id="rb-content" rows="8" required placeholder="# Runbook Title&#10;&#10;## Symptoms&#10;...&#10;&#10;## Remediation&#10;..."></textarea>
+        </label>
+        <div class="modal-foot">
+          <button class="btn btn-ghost" data-close-modal="runbook-modal-backdrop" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit" id="btn-submit-runbook">Queue for indexing</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
